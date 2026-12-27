@@ -1,5 +1,5 @@
 // Innvela Hotel Desk: the Electron main process. Opens the database on this computer, shows the
-// window, and answers the screens' requests. Nothing is sent over the internet.
+// window, and answers the screens' requests. No hotel data is sent over the internet.
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell, nativeImage, session, type IpcMainInvokeEvent } from "electron";
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { setTrialFile } from "./license";
 import { allowFile, assertFileAllowed, backupNow, setDefaultBackupFolder } from "./backup";
 import { getSettings } from "./api/settings";
 import { setPathikNotifier } from "./pathik";
+import { scheduleUpdates } from "./updates";
 
 process.removeAllListeners("warning"); // node:sqlite prints an "experimental" warning
 
@@ -164,7 +165,7 @@ function registerIpc() {
   ipcMain.handle("file:save", async (e, name: string, content: string, kind?: string) => {
     fromApp(e);
     const win = BrowserWindow.fromWebContents(e.sender);
-    const ext = kind === "lic" ? "lic" : kind === "txt" ? "txt" : "csv";
+    const ext = kind === "lic" ? "lic" : kind === "txt" ? "txt" : kind === "xml" ? "xml" : "csv";
     const res = await dialog.showSaveDialog(win!, { defaultPath: join(app.getPath("documents"), name), filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
     if (res.canceled || !res.filePath) return null;
     // A byte-order mark so Excel opens the CSV with ₹ and Indian names intact.
@@ -250,6 +251,7 @@ if (!app.requestSingleInstanceLock()) {
     startupTasks();
     registerIpc();
     setPathikNotifier((status) => mainWindow?.webContents.send("pathik:status", status));
+    scheduleUpdates((status) => mainWindow?.webContents.send("updates:status", status));
     buildMenu();
     createWindow();
   });

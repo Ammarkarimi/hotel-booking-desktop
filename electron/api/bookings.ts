@@ -3,8 +3,10 @@
 import { addDays, financialYear, isDateKey, nightsBetween, rangesOverlap, todayKey } from "../../shared/dates";
 import { computeFolio, priceNights, round2, type Folio } from "../../shared/pricing";
 import { CHARGE_CATEGORIES, ID_TYPES, PAYMENT_METHODS, SOURCES, can, label, money } from "../../shared/format";
-import type { Bill, BookingRow, BookingStatus, Charge, Companion, FullBooking, Guest, IdCheck, MessageLog, Payment, Room } from "../../shared/types";
-import { all, get, getMeta, insert, nextSeq, now, run, scalar, setMeta, tx, update } from "../db";
+import { correctionNotes, currentLines, noteAdjustment, type BillLine } from "../../shared/corrections";
+import { splitAcross, summarizeGroup } from "../../shared/groups";
+import type { Bill, BillNote, BookingRow, BookingStatus, Charge, Companion, FullBooking, GroupSummary, Guest, IdCheck, MessageLog, NoteLine, Payment, Room } from "../../shared/types";
+import { all, get, getMeta, insert, newId, nextSeq, now, run, scalar, setMeta, tx, update } from "../db";
 import { bool, fail, log, numberIn, opt, requirePerm, requireStaff, session, str } from "./context";
 import { getSettings, pricingRules, taxRules } from "./settings";
 import { guestFromRow, upsertGuest, type GuestInput } from "./guests";
@@ -45,13 +47,14 @@ function bookingFromRow(r: BookingDb) {
   return { ...r, fixedRate: !!r.fixedRate, pricesIncludeTax: !!r.pricesIncludeTax, companions } as unknown as FullBooking;
 }
 
-/** The bill of a booking. After check-out the invoice saved at check-out is the bill. */
+/** The bill of a booking. After check-out the invoice saved at check-out is the bill; `adjustment` is what credit and debit notes changed since. */
 export function folioOf(
   b: { checkInDate: string; checkOutDate: string; ratePerNight: number; fixedRate: boolean | number; discount: number; gstRate: number | null; pricesIncludeTax: boolean | number },
   roomType: string,
   charges: Array<{ amount: number }>,
   payments: Array<{ amount: number; type: string }>,
-  bill?: Bill | null
+  bill?: Bill | null,
+  adjustment = 0
 ): Folio {
   const s = getSettings();
   const nights = priceNights({ baseRate: b.ratePerNight, checkIn: b.checkInDate, checkOut: b.checkOutDate, roomType, fixedRate: !!b.fixedRate, rules: pricingRules(s) });
@@ -80,7 +83,9 @@ export function folioOf(
     extrasTax: bill.extrasTax,
     taxTotal: round2(bill.roomTax + bill.extrasTax),
     grandTotal: bill.totalAmount,
-    balance: round2(bill.totalAmount - folio.netPaid),
+    adjustment,
+    netTotal: round2(bill.totalAmount + adjustment),
+    balance: round2(bill.totalAmount + adjustment - folio.netPaid),
   };
 }
 
@@ -124,6 +129,20 @@ function validateStay(checkIn: unknown, checkOut: unknown) {
   return { checkIn, checkOut };
 }
 
+export function billNotes(bookingId: string): BillNote[] {
+  return all("SELECT * FROM bill_notes WHERE bookingId = ? ORDER BY createdAt, noteNumber", bookingId).map((n) => ({ ...n, lines: JSON.parse(n.lines as string) as NoteLine[] }) as unknown as BillNote);
+}
+
+/** Every room booked together with this one, with the group's total, paid and balance. */
+export function groupSummary(groupId: string): GroupSummary {
+  const rows = bookingRows("b.groupId = ?", [groupId], "b.number", 200);
+  return summarizeGroup(
+    groupId,
+    rows[0]?.groupName ?? "",
+    rows.map((b) => ({ id: b.id, number: b.number, roomNumber: b.roomNumber, roomType: b.roomType, status: b.status, checkInDate: b.checkInDate, checkOutDate: b.checkOutDate, adults: b.adults, children: b.children, total: b.total, paid: b.paid, balance: b.balance, invoiceNumber: b.invoiceNumber }))
+  );
+}
+
 export function loadBooking(id: string): FullBooking {
   const row = get<BookingDb>("SELECT * FROM bookings WHERE id = ?", id);
   if (!row) fail("Booking not found");
@@ -135,8 +154,10 @@ export function loadBooking(id: string): FullBooking {
   const bill = get<Bill>("SELECT * FROM bills WHERE bookingId = ?", id) ?? null;
   const idChecks = all<IdCheck>("SELECT * FROM id_checks WHERE bookingId = ? ORDER BY createdAt", id);
   const messages = all<MessageLog>("SELECT * FROM messages WHERE bookingId = ? ORDER BY createdAt DESC", id);
-  const folio = folioOf(b, room.type, charges, payments, bill);
-  return { ...b, guest, room, charges, payments, bill, idChecks, messages, folio, guestName: `${guest.firstName} ${guest.lastName}`.trim() };
+  const notesIssued = bill ? billNotes(id) : [];
+  const folio = folioOf(b, room.type, charges, payments, bill, noteAdjustment(notesIssued));
+  const group = b.groupId ? groupSummary(b.groupId) : null;
+  return { ...b, guest, room, charges, payments, bill, notesIssued, group, idChecks, messages, folio, guestName: `${guest.firstName} ${guest.lastName}`.trim() };
 }
 
 const ROW_SQL = `
@@ -146,6 +167,7 @@ const ROW_SQL = `
     (SELECT COALESCE(SUM(CASE WHEN type = 'refund' THEN 0 ELSE amount END), 0) FROM payments p WHERE p.bookingId = b.id) AS paidIn,
     (SELECT COALESCE(SUM(CASE WHEN type = 'refund' THEN amount ELSE 0 END), 0) FROM payments p WHERE p.bookingId = b.id) AS refunded,
     (SELECT COUNT(*) FROM id_checks i WHERE i.bookingId = b.id) AS idsChecked,
+    (SELECT COALESCE(SUM(CASE WHEN kind = 'credit' THEN -totalAmount ELSE totalAmount END), 0) FROM bill_notes n WHERE n.bookingId = b.id) AS noteAdjustment,
     bl.invoiceNumber AS invoiceNumber, bl.id AS billId
   FROM bookings b JOIN guests g ON g.id = b.guestId JOIN rooms r ON r.id = b.roomId
   LEFT JOIN bills bl ON bl.bookingId = b.id`;
@@ -156,7 +178,7 @@ export function toRow(r: Record<string, unknown>): BookingRow {
   const f = folioOf(b, r.roomType as string, [{ amount: r.chargesTotal as number }], [
     { amount: r.paidIn as number, type: "payment" },
     { amount: r.refunded as number, type: "refund" },
-  ], bill);
+  ], bill, round2(r.noteAdjustment as number));
   return {
     ...(b as unknown as BookingRow),
     guestName: r.guestName as string,
@@ -164,7 +186,7 @@ export function toRow(r: Record<string, unknown>): BookingRow {
     vip: !!r.vip,
     roomNumber: r.roomNumber as string,
     roomType: r.roomType as string,
-    total: f.grandTotal,
+    total: f.netTotal,
     paid: f.netPaid,
     balance: f.balance,
     invoiceNumber: (r.invoiceNumber as string) ?? null,
@@ -181,6 +203,12 @@ export function nextInvoiceNumber(date: string) {
   const fy = financialYear(date);
   const seq = nextSeq(`invoice_seq_${fy}`, 0);
   return `${(s.invoicePrefix || "INV").replace(/\s+/g, "")}/${fy}/${String(seq).padStart(4, "0")}`;
+}
+
+/** Credit notes are CN/2026-27/0001 and debit notes DN/2026-27/0001, each counted per financial year. */
+function nextNoteNumber(kind: "credit" | "debit", date: string) {
+  const fy = financialYear(date);
+  return `${kind === "credit" ? "CN" : "DN"}/${fy}/${String(nextSeq(`${kind}_note_seq_${fy}`, 0)).padStart(4, "0")}`;
 }
 
 function guestBlockedCheck(guest: Guest, allow: boolean) {
@@ -210,6 +238,13 @@ interface CreateInput {
   advance?: { amount: number; method: string; reference?: string };
   walkIn?: boolean;
   allowBlacklisted?: boolean;
+  /** Books this room together with another booking (the same group). */
+  joinBookingId?: string;
+}
+
+interface GroupInput extends Omit<CreateInput, "roomId" | "adults" | "children" | "ratePerNight" | "joinBookingId"> {
+  groupName?: string;
+  rooms: Array<{ roomId: string; adults?: number; children?: number; ratePerNight?: number }>;
 }
 
 function cleanCompanions(list: unknown): Companion[] {
@@ -232,7 +267,7 @@ function addPaymentRow(bookingId: string, p: { amount: number; method: string; r
   insert("payments", { bookingId, ...p, type, receivedBy: staff.name, shiftId: session.shiftId, paidAt: now() });
 }
 
-export function createBooking(input: CreateInput) {
+export function createBooking(input: CreateInput, group?: { id: string; name: string }) {
   const staff = requirePerm("frontdesk");
   const s = getSettings();
   const { checkIn, checkOut } = validateStay(input.checkIn, input.checkOut);
@@ -273,6 +308,8 @@ export function createBooking(input: CreateInput) {
       vehicleNumber: opt(input.vehicleNumber, 30),
       vehicleType: VEHICLE_TYPES.includes(str(input.vehicleType)) ? str(input.vehicleType) : null,
       companions: JSON.stringify(cleanCompanions(input.companions)),
+      groupId: group?.id ?? null,
+      groupName: group?.name ?? null,
       createdBy: staff.name,
       createdAt: at,
       updatedAt: at,
@@ -286,6 +323,52 @@ export function createBooking(input: CreateInput) {
     }
     return loadBooking(id);
   });
+}
+
+/** Several rooms for one party: one booking per room, all or none, with the advance shared over them. */
+function createGroup(input: GroupInput) {
+  requirePerm("frontdesk");
+  const rooms = Array.isArray(input.rooms) ? input.rooms : [];
+  if (rooms.length < 2) fail("Choose at least two rooms for a group booking");
+  if (rooms.length > 50) fail("Please book at most 50 rooms at a time");
+  if (new Set(rooms.map((r) => r.roomId)).size !== rooms.length) fail("The same room is chosen twice");
+  return tx(() => {
+    const group = { id: newId(), name: "" };
+    const made: FullBooking[] = [];
+    let guest = input.guest;
+    for (const r of rooms) {
+      const b = createBooking({ ...input, guest, roomId: r.roomId, adults: r.adults, children: r.children, ratePerNight: r.ratePerNight, advance: undefined, discount: 0 }, group);
+      guest = { id: b.guestId } as GroupInput["guest"];
+      made.push(b);
+    }
+    const name = str(input.groupName, 80) || made[0].guest.company || made[0].guestName;
+    run("UPDATE bookings SET groupName = ? WHERE groupId = ?", name, group.id);
+    if (input.advance && Number(input.advance.amount) > 0) {
+      const p = paymentFields(input.advance);
+      for (const share of splitAcross(p.amount, made.map((b) => ({ id: b.id, balance: b.folio.balance })))) addPaymentRow(share.id, { ...p, amount: share.amount }, "advance");
+    }
+    log("New group booking", `${name}: ${made.length} rooms, bookings #${made[0].number} to #${made[made.length - 1].number}`, made[0].id);
+    return loadBooking(made[0].id);
+  });
+}
+
+/** Adds one room to another booking's group; a single booking becomes a group of two. */
+function joinGroup(input: CreateInput) {
+  return tx(() => {
+    const other = loadBooking(input.joinBookingId!);
+    const group = { id: other.groupId ?? newId(), name: other.groupName ?? (other.guest.company || other.guestName) };
+    if (!other.groupId) update("bookings", other.id, { groupId: group.id, groupName: group.name, updatedAt: now() });
+    return createBooking(input, group);
+  });
+}
+
+/** Puts one extra on the bill of a guest who has not checked out. */
+export function addCharge(b: FullBooking, c: { category: string; description: string; quantity: number; unitPrice: number; date?: string }) {
+  if (b.bill) fail("The invoice for this stay is already made. Extras cannot be added after check-out.");
+  if (b.status === "cancelled" || b.status === "no_show") fail("This booking is cancelled");
+  const amount = round2(c.quantity * c.unitPrice);
+  insert("charges", { bookingId: b.id, category: c.category, description: c.description, quantity: c.quantity, unitPrice: c.unitPrice, amount, date: isDateKey(c.date) ? c.date : todayKey(), addedBy: requireStaff().name });
+  log("Added extra", `#${b.number} ${c.description} ${money(amount)}`, b.id);
 }
 
 function editable(b: FullBooking) {
@@ -393,7 +476,34 @@ export const bookingsApi = {
     );
   },
 
-  "bookings.create": (input: CreateInput) => createBooking(input),
+  "bookings.create": (input: CreateInput) => (input.joinBookingId ? joinGroup(input) : createBooking(input)),
+  "bookings.createGroup": (input: GroupInput) => createGroup(input),
+
+  /** Every room of the group in full, for the group bill. */
+  "groups.bookings": ({ bookingId }: { bookingId: string }) => {
+    requirePerm("frontdesk");
+    const b = loadBooking(bookingId);
+    return b.group ? b.group.rooms.map((r) => (r.id === b.id ? b : loadBooking(r.id))) : [b];
+  },
+
+  /** One payment for the whole group, shared over the rooms that still owe. */
+  "groups.pay": (input: { bookingId: string; amount: number; method: string; reference?: string; notes?: string }) => {
+    requirePerm("frontdesk");
+    return tx(() => {
+      const b = loadBooking(input.bookingId);
+      if (!b.group) fail("This booking is not part of a group");
+      const p = paymentFields(input);
+      const shares = splitAcross(p.amount, b.group.rooms);
+      if (!shares.length) fail("All rooms of this group are cancelled");
+      const rooms = new Map(b.group.rooms.map((r) => [r.id, r]));
+      for (const s of shares) {
+        const room = rooms.get(s.id)!;
+        addPaymentRow(s.id, { ...p, amount: s.amount, notes: p.notes ?? `Group payment of ${money(p.amount)}` }, room.status === "reserved" ? "advance" : "payment");
+        log("Payment received", `#${room.number} ${money(s.amount)} by ${label(p.method)}, part of ${money(p.amount)} for the group ${b.group.name}`, s.id);
+      }
+      return loadBooking(b.id);
+    });
+  },
 
   "bookings.update": (input: Record<string, unknown> & { id: string }) => {
     const staff = requirePerm("frontdesk");
@@ -567,17 +677,17 @@ export const bookingsApi = {
 
   // Extras on the bill -------------------------------------------------------------------------
   "charges.add": (input: { bookingId: string; category: string; description: string; quantity: number; unitPrice: number; date?: string }) => {
-    const staff = requirePerm("frontdesk");
+    requirePerm("frontdesk");
     return tx(() => {
       const b = loadBooking(input.bookingId);
-      if (b.bill) fail("The invoice for this stay is already made. Extras cannot be added after check-out.");
-      if (b.status === "cancelled" || b.status === "no_show") fail("This booking is cancelled");
       const category = CHARGE_CATEGORIES.includes(input.category) ? input.category : "other";
-      const description = str(input.description, 120) || label(category);
-      const quantity = numberIn(input.quantity ?? 1, "Quantity", 0.01, 10000);
-      const unitPrice = numberIn(input.unitPrice, "Price", 0, 1e7);
-      insert("charges", { bookingId: b.id, category, description, quantity, unitPrice, amount: round2(quantity * unitPrice), date: isDateKey(input.date) ? input.date : todayKey(), addedBy: staff.name });
-      log("Added extra", `#${b.number} ${description} ${money(quantity * unitPrice)}`, b.id);
+      addCharge(b, {
+        category,
+        description: str(input.description, 120) || label(category),
+        quantity: numberIn(input.quantity ?? 1, "Quantity", 0.01, 10000),
+        unitPrice: numberIn(input.unitPrice, "Price", 0, 1e7),
+        date: input.date,
+      });
       return loadBooking(b.id);
     });
   },
@@ -590,6 +700,54 @@ export const bookingsApi = {
       if (b.bill) fail("The invoice is already made. Extras cannot be removed after check-out.");
       run("DELETE FROM charges WHERE id = ?", id);
       log("Removed extra", `#${b.number} ${c.description}`, b.id);
+      return loadBooking(b.id);
+    });
+  },
+
+  // Correcting a bill after check-out ------------------------------------------------------------
+  /** The invoice stays as it is; what changed goes on a credit note (less) or a debit note (more). */
+  "bills.correct": (input: { bookingId: string; amounts: Record<string, number>; added?: Array<{ category: string; description: string; amount: number }>; reason: string }) => {
+    const staff = requirePerm("editPrices");
+    return tx(() => {
+      const b = loadBooking(input.bookingId);
+      if (!b.bill) fail("The invoice is made at check-out. Until then, change the price or the extras on the booking.");
+      const reason = str(input.reason, 300);
+      if (!reason) fail("Please write why the bill is corrected. It is printed on the note.");
+      const lines = currentLines(b.bill, b.charges, b.notesIssued);
+      const next = new Map<string, number>();
+      for (const [ref, value] of Object.entries(input.amounts ?? {})) {
+        const line = lines.find((l) => l.ref === ref);
+        if (!line) fail("The bill has changed. Please open the correction again.");
+        next.set(ref, round2(numberIn(value, line.description, 0, 1e8)));
+      }
+      const today = todayKey();
+      const added: BillLine[] = (input.added ?? []).slice(0, 50).map((a) => {
+        const category = CHARGE_CATEGORIES.includes(a.category) ? a.category : "other";
+        return { ref: newId(), category, description: str(a.description, 120) || label(category), date: b.bill!.invoiceDate, amount: round2(numberIn(a.amount, "Amount", 0.01, 1e8)) };
+      });
+      const drafts = correctionNotes(b.bill, lines, b.notesIssued, next, added);
+      if (!drafts.length) fail("Nothing has changed on the bill");
+      for (const d of drafts) {
+        const noteNumber = nextNoteNumber(d.kind, today);
+        insert("bill_notes", {
+          bookingId: b.id,
+          kind: d.kind,
+          noteNumber,
+          noteDate: today,
+          reason,
+          roomTaxable: d.roomTaxable,
+          roomTaxRate: b.bill.roomTaxRate,
+          roomTax: d.roomTax,
+          extras: d.extras,
+          extrasTaxRate: b.bill.extrasTaxRate,
+          extrasTax: d.extrasTax,
+          totalAmount: d.totalAmount,
+          lines: JSON.stringify(d.lines),
+          createdBy: staff.name,
+          createdAt: now(),
+        });
+        log(d.kind === "credit" ? "Credit note" : "Debit note", `${noteNumber} of ${money(d.totalAmount)} against invoice ${b.bill.invoiceNumber}: ${reason}`, b.id);
+      }
       return loadBooking(b.id);
     });
   },

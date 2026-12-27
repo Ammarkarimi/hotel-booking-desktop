@@ -4,7 +4,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { BedDouble, Crown, Download, Plus, Search } from "lucide-react";
 import { api, saveCsv } from "../api";
 import { useApp } from "../state";
-import { Button, Empty, Input, Loading, Page, PageHeader, PayBadge, Select, StatusBadge, Tabs, useLoad } from "../components/ui";
+import { Badge, Button, Empty, Input, Loading, Page, PageHeader, PayBadge, Select, StatusBadge, Tabs, useLoad } from "../components/ui";
 import { formatDate, formatShortDate, nightsBetween } from "../../shared/dates";
 import { SOURCES, label, money } from "../../shared/format";
 import type { BookingRow } from "../../shared/types";
@@ -128,6 +128,7 @@ export function Bookings() {
                       <div className="flex items-center gap-1 font-medium">
                         {b.guestName}
                         {b.vip && <Crown className="size-3.5 text-amber-500" />}
+                        {b.groupId && <Badge tone="violet">Group</Badge>}
                       </div>
                       <div className="text-[11.5px] text-slate-500">{b.guestPhone}</div>
                     </td>

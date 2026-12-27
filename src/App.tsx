@@ -20,6 +20,9 @@ const Calendar = lazy(() => import("./pages/Calendar").then((m) => ({ default: m
 const Payments = lazy(() => import("./pages/Payments").then((m) => ({ default: m.Payments })));
 const WhatsApp = lazy(() => import("./pages/WhatsApp").then((m) => ({ default: m.WhatsApp })));
 const Reports = lazy(() => import("./pages/Reports").then((m) => ({ default: m.Reports })));
+const Expenses = lazy(() => import("./pages/Expenses").then((m) => ({ default: m.Expenses })));
+const FoodMenu = lazy(() => import("./pages/FoodMenu").then((m) => ({ default: m.FoodMenu })));
+const Laundry = lazy(() => import("./pages/Laundry").then((m) => ({ default: m.Laundry })));
 const Rooms = lazy(() => import("./pages/Rooms").then((m) => ({ default: m.Rooms })));
 const StaffPage = lazy(() => import("./pages/Staff").then((m) => ({ default: m.StaffPage })));
 const SettingsPage = lazy(() => import("./pages/Settings").then((m) => ({ default: m.SettingsPage })));
@@ -75,6 +78,9 @@ export function App() {
         <Route path="/guests" element={<Guests />} />
         <Route path="/guests/:id" element={<GuestDetail />} />
         <Route path="/payments" element={<Payments />} />
+        <Route path="/menu" element={<FoodMenu />} />
+        <Route path="/laundry" element={<Laundry />} />
+        <Route path="/expenses" element={<Expenses />} />
         <Route path="/housekeeping" element={<Housekeeping />} />
         <Route path="/whatsapp" element={<WhatsApp />} />
         {can("reports") && <Route path="/reports" element={<Reports />} />}

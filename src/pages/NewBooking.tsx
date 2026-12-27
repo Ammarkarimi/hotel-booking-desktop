@@ -12,6 +12,14 @@ import type { Folio } from "../../shared/pricing";
 import { VEHICLE_LABELS, VEHICLE_TYPES } from "../../shared/pathik";
 import type { FullBooking, GuestSummary, Room } from "../../shared/types";
 
+/** One room of a group booking, with its own price and guests. */
+interface Picked {
+  roomId: string;
+  rate: string;
+  adults: string;
+  children: string;
+}
+
 interface Avail {
   room: Room;
   free: boolean;
@@ -48,6 +56,12 @@ export function NewBooking() {
   const [purpose, setPurpose] = useState("");
   const [vehicleType, setVehicleType] = useState("");
   const [quote, setQuote] = useState<Folio | null>(null);
+  const [group, setGroup] = useState(false);
+  const [groupName, setGroupName] = useState("");
+  const [picked, setPicked] = useState<Picked[]>([]);
+  const [groupQuotes, setGroupQuotes] = useState<Record<string, Folio>>({});
+  const joinId = params.get("join");
+  const [join, setJoin] = useState<FullBooking | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [allowBlocked, setAllowBlocked] = useState(false);
@@ -67,12 +81,47 @@ export function NewBooking() {
     if (checkOut <= checkIn) return;
     void api<Avail[]>("bookings.availability", { checkIn, checkOut }).then((a) => {
       setAvail(a);
+      setPicked((list) => list.filter((p) => a.find((x) => x.room.id === p.roomId)?.free));
       if (roomId && !a.find((x) => x.room.id === roomId)?.free) setRoomId("");
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checkIn, checkOut]);
 
-  const room = avail.find((a) => a.room.id === roomId)?.room;
+  // "Add another room": the same guest and dates as the booking it joins.
+  useEffect(() => {
+    if (!joinId) return;
+    void api<FullBooking>("bookings.get", { id: joinId }).then((b) => {
+      setJoin(b);
+      setGuest({ ...b.guest, stays: 0, nights: 0, spent: 0, lastStay: null });
+      const start = b.checkInDate < today ? today : b.checkInDate;
+      setCheckIn(start);
+      setCheckOut(b.checkOutDate > start ? b.checkOutDate : addDays(start, 1));
+      setSource(b.source);
+    });
+  }, [joinId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!group || !picked.length || checkOut <= checkIn) return setGroupQuotes({});
+    let current = true;
+    const t = setTimeout(() => {
+      void Promise.all(picked.map((p) => api<Folio>("bookings.quote", { roomId: p.roomId, checkIn, checkOut, ratePerNight: p.rate === "" ? undefined : Number(p.rate) }).then((f) => [p.roomId, f] as const)))
+        .then((list) => current && setGroupQuotes(Object.fromEntries(list)))
+        .catch(() => undefined);
+    }, 150);
+    return () => {
+      current = false;
+      clearTimeout(t);
+    };
+  }, [group, picked, checkIn, checkOut]);
+  const groupTotal = picked.reduce((s, p) => s + (groupQuotes[p.roomId]?.grandTotal ?? 0), 0);
+  const isPicked = (id: string) => (group ? picked.some((p) => p.roomId === id) : roomId === id);
+  const pick = (r: Room) => {
+    if (!group) return setRoomId(r.id);
+    setPicked((list) => (list.some((p) => p.roomId === r.id) ? list.filter((p) => p.roomId !== r.id) : [...list, { roomId: r.id, rate: String(r.pricePerNight), adults: String(Math.min(r.capacity, Number(adults) || 1)), children: "0" }]));
+  };
+  const changePicked = (id: string, v: Partial<Picked>) => setPicked((list) => list.map((p) => (p.roomId === id ? { ...p, ...v } : p)));
+
+  const room = group ? undefined : avail.find((a) => a.room.id === roomId)?.room;
   useEffect(() => {
     if (room) setRate(String(room.pricePerNight));
   }, [room?.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -101,22 +150,17 @@ export function NewBooking() {
 
   const save = async () => {
     setError("");
-    if (!roomId) return setError("Please choose a room");
+    if (group ? picked.length < 2 : !roomId) return setError(group ? "Choose at least two rooms for a group" : "Please choose a room");
     if (!guest && !draft.firstName?.trim()) return setError("Please choose a returning guest or enter the new guest's name");
     if (!guest && !draft.phone?.trim()) return setError("Please enter the guest's mobile number");
     setBusy(true);
     try {
-      const b = await api<FullBooking>("bookings.create", {
+      const common = {
         guest: guest ? { id: guest.id } : draft,
-        roomId,
         checkIn,
         checkOut,
-        adults: Number(adults) || 1,
-        children: Number(children) || 0,
         source,
         otaReference: otaRef,
-        ratePerNight: rate === "" ? undefined : Number(rate),
-        discount: Number(discount) || 0,
         notes,
         comingFrom,
         purpose,
@@ -124,7 +168,15 @@ export function NewBooking() {
         advance: Number(advance) > 0 ? { amount: Number(advance), method, reference: payRef } : undefined,
         walkIn,
         allowBlacklisted: allowBlocked,
-      });
+      };
+      if (group) {
+        const b = await api<FullBooking>("bookings.createGroup", { ...common, groupName, rooms: picked.map((p) => ({ roomId: p.roomId, adults: Number(p.adults) || 1, children: Number(p.children) || 0, ratePerNight: p.rate === "" ? undefined : Number(p.rate) })) });
+        const waiting = walkIn && b.group!.rooms.some((r) => r.status === "reserved");
+        toast(waiting ? "Group booked. Add the details Pathik needs in each room, then check in." : `${picked.length} rooms booked for ${b.group!.name}${walkIn ? " and checked in" : ""}`);
+        navigate(`/bookings/${b.id}?created=1`, { replace: true });
+        return;
+      }
+      const b = await api<FullBooking>("bookings.create", { ...common, roomId, adults: Number(adults) || 1, children: Number(children) || 0, ratePerNight: rate === "" ? undefined : Number(rate), discount: Number(discount) || 0, joinBookingId: join?.id });
       if (walkIn && b.status === "reserved") {
         toast(`Booking #${b.number} made. Add the details Pathik needs, then check in.`);
         navigate(`/bookings/${b.id}?do=checkin`, { replace: true });
@@ -144,8 +196,18 @@ export function NewBooking() {
       <PageHeader
         title={walkIn ? "Walk-in guest" : "New booking"}
         subtitle={walkIn ? "The guest is here now: the booking is made and checked in together." : "Choose the dates, a free room and the guest."}
-        actions={<Toggle checked={walkIn} onChange={setWalkIn} label="Walk-in (check in now)" />}
+        actions={
+          <span className="flex gap-6">
+            {!joinId && <Toggle checked={group} onChange={(on) => (setGroup(on), setRoomId(""), setPicked([]))} label="Several rooms (group)" />}
+            <Toggle checked={walkIn} onChange={setWalkIn} label="Walk-in (check in now)" />
+          </span>
+        }
       />
+      {join && (
+        <Note tone="blue" className="mb-4">
+          This room joins booking #{join.number} of {join.guestName}{join.groupName ? ` in the group ${join.groupName}` : ""}. The rooms then share one group bill.
+        </Note>
+      )}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1fr_380px]">
         <div className="space-y-4">
           <Panel title="1. Dates and guests">
@@ -163,16 +225,18 @@ export function NewBooking() {
                   </Button>
                 ))}
               </div>
-              <Field label="Adults">
+              <Field label={group ? "Adults in a room" : "Adults"}>
                 <Input type="number" min={1} value={adults} onChange={(e) => setAdults(e.target.value)} className="w-20" />
               </Field>
-              <Field label="Children">
-                <Input type="number" min={0} value={children} onChange={(e) => setChildren(e.target.value)} className="w-20" />
-              </Field>
+              {!group && (
+                <Field label="Children">
+                  <Input type="number" min={0} value={children} onChange={(e) => setChildren(e.target.value)} className="w-20" />
+                </Field>
+              )}
             </div>
           </Panel>
 
-          <Panel title="2. Choose a room" subtitle={nights ? `${formatShortDate(checkIn)} to ${formatShortDate(checkOut)} · ${nights} night${nights > 1 ? "s" : ""} · price shown for the whole stay` : undefined}>
+          <Panel title={group ? `2. Choose the rooms (${picked.length} chosen)` : "2. Choose a room"} subtitle={nights ? `${formatShortDate(checkIn)} to ${formatShortDate(checkOut)} · ${nights} night${nights > 1 ? "s" : ""} · price shown for the whole stay` : undefined}>
             {groups.length === 0 ? (
               <Note tone="amber">No rooms yet. Add rooms in Rooms & prices first.</Note>
             ) : (
@@ -189,17 +253,17 @@ export function NewBooking() {
                           <button
                             key={a.room.id}
                             disabled={!a.free}
-                            onClick={() => setRoomId(a.room.id)}
+                            onClick={() => pick(a.room)}
                             className={cx(
                               "rounded-md border p-2.5 text-left transition-colors",
                               !a.free && "cursor-not-allowed border-slate-200 bg-slate-50 opacity-60",
-                              a.free && roomId !== a.room.id && "border-slate-200 bg-white hover:border-brand-400",
-                              roomId === a.room.id && "border-brand-600 bg-brand-50 ring-2 ring-brand-200"
+                              a.free && !isPicked(a.room.id) && "border-slate-200 bg-white hover:border-brand-400",
+                              isPicked(a.room.id) && "border-brand-600 bg-brand-50 ring-2 ring-brand-200"
                             )}
                           >
                             <div className="flex items-center justify-between">
                               <span className="text-[15px] font-semibold">{a.room.roomNumber}</span>
-                              {roomId === a.room.id && <CheckCircle2 className="size-4 text-brand-600" />}
+                              {isPicked(a.room.id) && <CheckCircle2 className="size-4 text-brand-600" />}
                             </div>
                             {a.free ? (
                               <>
@@ -221,9 +285,48 @@ export function NewBooking() {
                 ))}
               </div>
             )}
+            {group && picked.length > 0 && (
+              <table className="tbl mt-4">
+                <thead>
+                  <tr>
+                    <th>Room</th>
+                    <th>Price per night</th>
+                    <th>Adults</th>
+                    <th>Children</th>
+                    <th className="num">Whole stay with GST</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {picked.map((p) => {
+                    const r = avail.find((a) => a.room.id === p.roomId)?.room;
+                    return (
+                      <tr key={p.roomId}>
+                        <td className="font-semibold">
+                          {r?.roomNumber} <span className="font-normal text-slate-500">{label(r?.type)}</span>
+                        </td>
+                        <td>
+                          <Input type="number" aria-label={`Price per night for room ${r?.roomNumber}`} value={p.rate} onChange={(e) => changePicked(p.roomId, { rate: e.target.value })} className="w-28" />
+                        </td>
+                        <td>
+                          <Input type="number" min={1} aria-label={`Adults in room ${r?.roomNumber}`} value={p.adults} onChange={(e) => changePicked(p.roomId, { adults: e.target.value })} className="w-16" />
+                        </td>
+                        <td>
+                          <Input type="number" min={0} aria-label={`Children in room ${r?.roomNumber}`} value={p.children} onChange={(e) => changePicked(p.roomId, { children: e.target.value })} className="w-16" />
+                        </td>
+                        <td className="num">{groupQuotes[p.roomId] ? money2(groupQuotes[p.roomId].grandTotal, cur) : "…"}</td>
+                        <td className="w-8">
+                          <Button size="sm" variant="ghost" icon={<X className="size-4" />} onClick={() => setPicked(picked.filter((x) => x.roomId !== p.roomId))} />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
           </Panel>
 
-          <Panel title="3. Guest">
+          <Panel title={group ? "3. Contact person of the group" : "3. Guest"}>
             {guest ? (
               <div className="flex items-start justify-between rounded-md border border-brand-200 bg-brand-50 p-3">
                 <div>
@@ -235,7 +338,7 @@ export function NewBooking() {
                     {guest.city ? ` · ${guest.city}` : ""}
                     {guest.company ? ` · ${guest.company}` : ""}
                   </p>
-                  <p className="text-[12px] text-slate-500">
+                  <p className={cx("text-[12px] text-slate-500", !!join && "hidden")}>
                     {guest.stays} earlier stay{guest.stays === 1 ? "" : "s"} · {money(guest.spent, cur)} paid in total
                   </p>
                   {guest.blacklisted && (
@@ -291,19 +394,27 @@ export function NewBooking() {
 
           <Panel title="4. Price, payment and notes">
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              {group ? (
+                <Field label="Name of the group" className="col-span-2" hint="Shown on the group bill">
+                  <Input value={groupName} onChange={(e) => setGroupName(e.target.value)} placeholder="Shah wedding" />
+                </Field>
+              ) : (
+                <>
               <Field label="Price per night" hint={room ? `Room price ${money(room.pricePerNight, cur)}${settings?.roomPricesIncludeTax ? " incl. GST" : ""}` : undefined}>
                 <Input type="number" value={rate} onChange={(e) => setRate(e.target.value)} disabled={!room} />
               </Field>
               <Field label="Discount (whole stay)">
                 <Input type="number" value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0" />
               </Field>
+                </>
+              )}
               <Field label="Booked through">
                 <Select value={source} onChange={(e) => setSource(e.target.value)} options={SOURCES.map((s) => ({ value: s, label: label(s) }))} />
               </Field>
               <Field label="Booking site's ID">
                 <Input value={otaRef} onChange={(e) => setOtaRef(e.target.value)} placeholder="Optional" />
               </Field>
-              <Field label="Advance paid now">
+              <Field label={group ? "Advance for the whole group" : "Advance paid now"}>
                 <Input type="number" value={advance} onChange={(e) => setAdvance(e.target.value)} placeholder="0" />
               </Field>
               <Field label="Paid by">
@@ -333,7 +444,18 @@ export function NewBooking() {
         <div>
           <div className="sticky top-4 space-y-3">
             <Panel title="Summary">
-              {room ? (
+              {group ? (
+                <p className="mb-2 text-[13px] text-slate-600">
+                  {picked.length ? (
+                    <>
+                      <BedDouble className="mr-1 inline size-4 text-slate-400" />
+                      {picked.length} rooms: <b>{picked.map((p) => avail.find((a) => a.room.id === p.roomId)?.room.roomNumber).join(", ")}</b>
+                    </>
+                  ) : (
+                    "Click every room the group needs."
+                  )}
+                </p>
+              ) : room ? (
                 <div className="mb-2 flex items-center gap-2 text-[13.5px]">
                   <BedDouble className="size-4 text-slate-400" /> Room <b>{room.roomNumber}</b> · {label(room.type)}
                 </div>
@@ -343,7 +465,22 @@ export function NewBooking() {
               <p className="mb-3 text-[13px] text-slate-600">
                 {formatDate(checkIn)} → {formatDate(checkOut)} · {nights} night{nights === 1 ? "" : "s"}
               </p>
-              {quote && (
+              {group && picked.length > 0 && (
+                <div className="border-t border-slate-100 pt-2">
+                  <Row label="Total for all rooms" strong className="text-[15px]">
+                    {money2(groupTotal, cur)}
+                  </Row>
+                  {Number(advance) > 0 && (
+                    <>
+                      <Row label="Advance">− {money2(Number(advance), cur)}</Row>
+                      <Row label="Balance at hotel" strong>
+                        {money2(groupTotal - Number(advance), cur)}
+                      </Row>
+                    </>
+                  )}
+                </div>
+              )}
+              {!group && quote && (
                 <div className="border-t border-slate-100 pt-2">
                   {quote.nights.some((n) => n.adjustment) && (
                     <div className="mb-1 text-[11.5px] text-slate-500">
@@ -375,7 +512,7 @@ export function NewBooking() {
                 <ErrorNote>{error}</ErrorNote>
               </div>
               <Button variant={walkIn ? "success" : "primary"} size="lg" className="mt-3 w-full" loading={busy} onClick={save} icon={walkIn ? <Footprints className="size-4" /> : <CheckCircle2 className="size-4" />}>
-                {walkIn ? "Book and check in now" : "Confirm booking"}
+                {group ? (walkIn ? "Book all and check in now" : "Confirm group booking") : walkIn ? "Book and check in now" : "Confirm booking"}
               </Button>
               <p className="mt-2 text-center text-[11.5px] text-slate-500">You can send the confirmation on WhatsApp next.</p>
             </Panel>

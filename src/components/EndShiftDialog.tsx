@@ -61,6 +61,7 @@ export function EndShiftDialog({ open, onClose }: { open: boolean; onClose: () =
           {Object.entries(s.byMethod).map(([m, v]) => (
             <Row key={m} label={`Received by ${label(m)}`}>{money(v, cur)}</Row>
           ))}
+          {!!s.cashExpenses && <Row label="Costs paid in cash">− {money(s.cashExpenses, cur)}</Row>}
           <Row label="Cash to hand over" strong>{money(s.cash, cur)}</Row>
         </div>
       )}

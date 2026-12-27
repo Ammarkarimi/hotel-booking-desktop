@@ -7,7 +7,7 @@ contextBridge.exposeInMainWorld("innvela", {
   print: () => ipcRenderer.invoke("print:print"),
   savePdf: (name: string) => ipcRenderer.invoke("print:pdf", name),
   openExternal: (url: string) => ipcRenderer.invoke("shell:open", url),
-  saveFile: (name: string, content: string, kind?: "csv" | "lic" | "txt") => ipcRenderer.invoke("file:save", name, content, kind),
+  saveFile: (name: string, content: string, kind?: "csv" | "lic" | "txt" | "xml") => ipcRenderer.invoke("file:save", name, content, kind),
   pickFile: (kind: "backup" | "lic") => ipcRenderer.invoke("file:pick", kind),
   pickFolder: () => ipcRenderer.invoke("folder:pick"),
   saveBackupAs: () => ipcRenderer.invoke("backup:saveAs"),
@@ -17,6 +17,11 @@ contextBridge.exposeInMainWorld("innvela", {
     const listener = (_e: unknown, s: { bookingId: string; state: string; message?: string }) => fn(s);
     ipcRenderer.on("pathik:status", listener);
     return () => ipcRenderer.removeListener("pathik:status", listener);
+  },
+  onUpdateStatus: (fn: (s: unknown) => void) => {
+    const listener = (_e: unknown, s: unknown) => fn(s);
+    ipcRenderer.on("updates:status", listener);
+    return () => ipcRenderer.removeListener("updates:status", listener);
   },
   platform: process.platform,
 });

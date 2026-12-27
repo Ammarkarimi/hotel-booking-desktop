@@ -50,6 +50,12 @@ export interface Settings {
   autoBackup: boolean;
   backupFolder: string;
   keepBackups: number;
+  /** The hotel's logo as a small data: picture, printed on invoices and other printouts. */
+  logo: string;
+  autoUpdate: boolean;
+  // Tally export
+  tallyCompany: string;
+  tallyLedgers: Partial<Record<string, unknown>>;
 }
 
 export interface Staff {
@@ -147,6 +153,8 @@ export interface Booking {
   pathikAt: string | null; // when the stay was marked as entered in Pathik
   pathikBy: string | null;
   companions: Companion[];
+  groupId: string | null; // rooms booked together share it
+  groupName: string | null;
   createdBy: string | null;
   createdAt: string;
 }
@@ -161,6 +169,8 @@ export interface Charge {
   amount: number;
   date: string;
   addedBy: string | null;
+  returnedAt: string | null; // laundry: when the clothes went back to the guest
+  returnedBy: string | null;
 }
 
 export interface Payment {
@@ -193,6 +203,94 @@ export interface Bill {
   generatedAt: string;
 }
 
+export interface NoteLine {
+  ref: string; // "room" or the id of the extra it corrects
+  category: string;
+  description: string;
+  date: string;
+  sac: string;
+  taxable: number;
+  rate: number;
+}
+
+/** A correction of an invoice after check-out: a GST credit note (less) or debit note (more). */
+export interface BillNote {
+  id: string;
+  bookingId: string;
+  kind: "credit" | "debit";
+  noteNumber: string;
+  noteDate: string;
+  reason: string;
+  roomTaxable: number;
+  roomTaxRate: number;
+  roomTax: number;
+  extras: number;
+  extrasTaxRate: number;
+  extrasTax: number;
+  totalAmount: number;
+  lines: NoteLine[];
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface GroupRoom {
+  id: string;
+  number: number;
+  roomNumber: string;
+  roomType: string;
+  status: string;
+  checkInDate: string;
+  checkOutDate: string;
+  adults: number;
+  children: number;
+  total: number;
+  paid: number;
+  balance: number;
+  invoiceNumber: string | null;
+}
+
+export interface GroupSummary {
+  groupId: string;
+  name: string;
+  rooms: GroupRoom[];
+  adults: number;
+  children: number;
+  total: number;
+  paid: number;
+  balance: number;
+}
+
+export interface MenuItem {
+  id: string;
+  name: string;
+  category: string;
+  price: number;
+  active: boolean;
+}
+
+export interface Expense {
+  id: string;
+  date: string;
+  category: string;
+  title: string;
+  description: string | null;
+  amount: number;
+  method: string;
+  addedBy: string | null;
+  addedById: string | null;
+  createdAt: string;
+  canEdit: boolean;
+}
+
+export interface UpdateStatus {
+  state: "off" | "idle" | "checking" | "downloading" | "ready" | "latest" | "error";
+  /** Why updates are off, or what went wrong. */
+  message?: string;
+  version?: string; // the new version
+  percent?: number;
+  checkedAt?: string;
+}
+
 export interface IdCheck {
   id: string;
   bookingId: string;
@@ -220,6 +318,8 @@ export interface FullBooking extends Booking {
   charges: Charge[];
   payments: Payment[];
   bill: Bill | null;
+  notesIssued: BillNote[];
+  group: GroupSummary | null;
   idChecks: IdCheck[];
   messages: MessageLog[];
   folio: Folio;
@@ -260,6 +360,7 @@ export interface ShiftSummary {
   received: number;
   refunded: number;
   cash: number;
+  cashExpenses?: number; // paid out of the drawer
   byMethod: Record<string, number>;
 }
 

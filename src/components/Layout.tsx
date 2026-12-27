@@ -1,7 +1,7 @@
 // The window frame: the menu on the left, the bar on top (search, new booking, who is signed in).
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
-import { BarChart3, BedDouble, CalendarRange, CircleHelp, DoorOpen, KeyRound, LayoutDashboard, Lock, LogOut, MessageCircle, Plus, Search, Settings, Sparkles, UserCog, Users, Wallet, Clock, ShieldCheck, Footprints } from "lucide-react";
+import { BarChart3, BedDouble, CalendarRange, CircleHelp, DoorOpen, KeyRound, LayoutDashboard, Lock, Download, LogOut, MessageCircle, Plus, ReceiptText, Search, Settings, Shirt, Sparkles, UserCog, UtensilsCrossed, Users, Wallet, Clock, ShieldCheck, Footprints } from "lucide-react";
 import { useApp } from "../state";
 import { cx, Button } from "./ui";
 import { initials, label } from "../../shared/format";
@@ -10,6 +10,7 @@ import { EndShiftDialog } from "./EndShiftDialog";
 import { ChangePasswordDialog } from "./ChangePasswordDialog";
 import { Logo } from "./Logo";
 import type { Permission } from "../../shared/format";
+import { useUpdates } from "./updates";
 
 interface NavItem {
   to: string;
@@ -28,6 +29,9 @@ const NAV: Array<{ group: string; items: NavItem[] }> = [
       { to: "/calendar", label: "Room calendar", icon: <CalendarRange />, perm: "frontdesk" },
       { to: "/guests", label: "Guests", icon: <Users />, perm: "frontdesk" },
       { to: "/payments", label: "Payments", icon: <Wallet />, perm: "frontdesk" },
+      { to: "/menu", label: "Food menu", icon: <UtensilsCrossed />, perm: "frontdesk" },
+      { to: "/laundry", label: "Laundry", icon: <Shirt />, perm: "frontdesk" },
+      { to: "/expenses", label: "Expenses", icon: <ReceiptText />, perm: "frontdesk" },
       { to: "/housekeeping", label: "Housekeeping", icon: <Sparkles />, perm: "housekeeping" },
       { to: "/whatsapp", label: "WhatsApp", icon: <MessageCircle />, perm: "frontdesk" },
     ],
@@ -54,6 +58,8 @@ export function Layout({ children }: { children: ReactNode }) {
   const searchRef = useRef<HTMLInputElement>(null);
   const staff = session!.staff;
   const lic = info?.license;
+  const update = useUpdates();
+  const [later, setLater] = useState(false);
 
   useEffect(() => {
     const close = (e: MouseEvent) => menuRef.current && !menuRef.current.contains(e.target as Node) && setMenu(false);
@@ -192,6 +198,17 @@ export function Layout({ children }: { children: ReactNode }) {
                 Enter licence key
               </button>
             )}
+          </div>
+        )}
+        {update.status?.state === "ready" && !later && (
+          <div className="flex items-center gap-2 border-b border-brand-200 bg-brand-50 px-4 py-1.5 text-[12.5px] text-brand-800">
+            <Download className="size-4" /> Version {update.status.version} is ready. It installs by itself when you close the software.
+            <button className="ml-auto font-medium underline" onClick={update.install}>
+              Restart and update now
+            </button>
+            <button className="font-medium" onClick={() => setLater(true)}>
+              Later
+            </button>
           </div>
         )}
         <main className="min-h-0 flex-1 overflow-y-auto">{children}</main>

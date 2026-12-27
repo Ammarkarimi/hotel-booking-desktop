@@ -1,7 +1,7 @@
 // Settings: hotel details, bills & GST, WhatsApp wording, front desk rules, backups and licence.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Database, FolderOpen, HardDriveDownload, HardDriveUpload, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
+import { Database, Download, FolderOpen, ImagePlus, HardDriveDownload, HardDriveUpload, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 import { api, bridge, errorText } from "../api";
 import { useApp } from "../state";
 import { Button, Confirm, Field, Input, Loading, Note, Page, PageHeader, Panel, Select, Tabs, Textarea, Toggle, useLoad } from "../components/ui";
@@ -9,11 +9,12 @@ import { LicensePanel } from "./License";
 import { DEFAULT_MESSAGES, MESSAGE_FIELDS, MESSAGE_KINDS, MESSAGE_TITLES, fillMessage, type MessageKind } from "../../shared/messages";
 import { INDIAN_STATES, isValidGstin } from "../../shared/format";
 import { clockLabel, formatDateTime } from "../../shared/dates";
+import { useUpdates } from "../components/updates";
 import type { Settings } from "../../shared/types";
 import { isGujarat } from "../../shared/pathik";
 import type { GstSlab } from "../../shared/pricing";
 
-type Tab = "hotel" | "billing" | "whatsapp" | "desk" | "backup" | "license";
+type Tab = "hotel" | "billing" | "whatsapp" | "desk" | "backup" | "updates" | "license";
 
 export function SettingsPage() {
   const { settings, refreshSettings, toast, can } = useApp();
@@ -21,7 +22,12 @@ export function SettingsPage() {
   const [tab, setTab] = useState<Tab>((params.get("tab") as Tab) ?? "hotel");
   const [v, setV] = useState<Settings | null>(settings);
   const [busy, setBusy] = useState(false);
-  useEffect(() => setV(settings), [settings]);
+  // Saving the logo must not throw away what is being typed in the other fields.
+  const typed = useRef<Settings | null>(null);
+  useEffect(() => {
+    setV(typed.current && settings ? { ...typed.current, logo: settings.logo } : settings);
+    typed.current = null;
+  }, [settings]);
   useEffect(() => {
     const t = params.get("tab") as Tab | null;
     if (t) setTab(t);
@@ -60,6 +66,7 @@ export function SettingsPage() {
           { value: "whatsapp", label: "WhatsApp" },
           { value: "desk", label: "Front desk" },
           { value: "backup", label: "Backups" },
+          { value: "updates", label: "Updates" },
           ...(can("license") ? [{ value: "license" as Tab, label: "Licence" }] : []),
         ]}
         value={tab}
@@ -68,6 +75,7 @@ export function SettingsPage() {
 
       {tab === "hotel" && (
         <Panel title="Hotel details" subtitle="Printed on invoices, registration cards and confirmations">
+          <LogoPicker logo={v.logo} onSave={() => (typed.current = v)} />
           <div className="grid grid-cols-2 gap-4">
             <Field label="Hotel name" required>
               <Input value={v.hotelName} onChange={(e) => set("hotelName", e.target.value)} />
@@ -211,6 +219,7 @@ export function SettingsPage() {
       )}
 
       {tab === "backup" && <Backups v={v} set={set} save={save} />}
+      {tab === "updates" && <Updates />}
       {tab === "license" && (
         <Panel title="Licence">
           <div className="max-w-xl">
@@ -219,6 +228,136 @@ export function SettingsPage() {
         </Panel>
       )}
     </Page>
+  );
+}
+
+/** Makes the chosen picture small enough for every bill and backup, keeping its shape. */
+function shrinkLogo(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const bad = () => reject(new Error("This picture could not be opened. Please choose a PNG or JPG file."));
+    const reader = new FileReader();
+    reader.onerror = bad;
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = bad;
+      img.onload = () => {
+        const scale = Math.min(1, 600 / img.width, 400 / img.height);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d")!;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const png = canvas.toDataURL("image/png");
+        if (png.length < 500_000) return resolve(png);
+        // A photo is smaller as a JPG; see-through parts become white paper.
+        ctx.globalCompositeOperation = "destination-over";
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.85));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function LogoPicker({ logo, onSave }: { logo: string; onSave: () => void }) {
+  const { refreshSettings, toast } = useApp();
+  const input = useRef<HTMLInputElement>(null);
+  const save = async (value: string) => {
+    try {
+      await api("settings.save", { logo: value });
+      onSave();
+      await refreshSettings();
+      toast(value ? "Logo saved. It is printed on your invoices now." : "Logo removed");
+    } catch (e) {
+      toast(errorText(e), "error");
+    }
+  };
+  return (
+    <div className="mb-5 flex items-center gap-4 rounded-md border border-slate-200 p-3">
+      <div className="flex h-20 w-32 shrink-0 items-center justify-center rounded bg-slate-50 p-1">{logo ? <img src={logo} alt="Hotel logo" className="max-h-full max-w-full object-contain" /> : <span className="text-[12px] text-slate-400">No logo</span>}</div>
+      <div>
+        <p className="text-[13.5px] font-medium">Hotel logo</p>
+        <p className="mb-2 text-[12px] text-slate-500">Printed on invoices, confirmations, receipts and registration cards. PNG or JPG.</p>
+        <input
+          ref={input}
+          type="file"
+          accept="image/png,image/jpeg"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void shrinkLogo(file).then(save, (err) => toast(errorText(err), "error"));
+          }}
+        />
+        <span className="flex gap-2">
+          <Button size="sm" icon={<ImagePlus className="size-3.5" />} onClick={() => input.current?.click()}>
+            {logo ? "Change logo" : "Choose logo"}
+          </Button>
+          {logo && (
+            <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={() => save("")}>
+              Remove
+            </Button>
+          )}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function Updates() {
+  const { settings, info, refreshSettings, toast } = useApp();
+  const { status: s, check, install } = useUpdates();
+  const text = !s
+    ? ""
+    : s.state === "off"
+      ? s.message
+      : s.state === "checking"
+        ? "Looking for a new version…"
+        : s.state === "downloading"
+          ? `Downloading version ${s.version ?? ""}… ${s.percent ?? 0}%`
+          : s.state === "ready"
+            ? `Version ${s.version} is ready. It installs when you close the software.`
+            : s.state === "error"
+              ? s.message
+              : s.state === "latest"
+                ? "You have the newest version."
+                : "New versions are looked for by themselves while the computer has internet.";
+  return (
+    <Panel title="Updates" subtitle={`You have version ${info?.version ?? ""}`}>
+      <Note tone={s?.state === "ready" ? "green" : s?.state === "error" || s?.state === "off" ? "amber" : "blue"}>{text}</Note>
+      {s?.state !== "off" && (
+        <>
+          <div className="mt-3 flex gap-2">
+            {s?.state === "ready" ? (
+              <Button variant="primary" icon={<Download className="size-4" />} onClick={install}>
+                Restart and update now
+              </Button>
+            ) : (
+              <Button icon={<Download className="size-4" />} loading={s?.state === "checking" || s?.state === "downloading"} onClick={check}>
+                Check for a new version
+              </Button>
+            )}
+          </div>
+          <div className="mt-4">
+            <Toggle
+              checked={settings?.autoUpdate ?? true}
+              onChange={async (on) => {
+                try {
+                  await api("settings.save", { autoUpdate: on });
+                  await refreshSettings();
+                } catch (e) {
+                  toast(errorText(e), "error");
+                }
+              }}
+              label="Update automatically"
+              hint="New versions download by themselves and install when you close the software. Only the list of versions is read: nothing about your hotel is sent."
+            />
+          </div>
+        </>
+      )}
+    </Panel>
   );
 }
 

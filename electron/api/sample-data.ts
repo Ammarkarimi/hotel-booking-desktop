@@ -6,6 +6,7 @@ import { insert, nextSeq, now, run, scalar, tx } from "../db";
 import { fail } from "./context";
 import { folioOf, nextInvoiceNumber } from "./bookings";
 import { addRoom, listRooms } from "./rooms";
+import { addSampleMenu } from "./services";
 
 const FIRST = ["Rahul", "Priya", "Amit", "Sneha", "Vikram", "Anjali", "Rohan", "Kavya", "Arjun", "Meera", "Sanjay", "Pooja", "Karan", "Neha", "Aditya", "Divya", "Manish", "Ritu", "Suresh", "Lakshmi", "Imran", "Fatima", "Harpreet", "Gurpreet", "Joseph", "Mary", "Deepak", "Swati", "Nikhil", "Isha"];
 const LAST = ["Sharma", "Patel", "Verma", "Iyer", "Reddy", "Singh", "Gupta", "Nair", "Mehta", "Joshi", "Khan", "Das", "Kulkarni", "Chopra", "Bose", "Menon", "Shah", "Rao", "Pillai", "Desai"];
@@ -122,6 +123,7 @@ export function loadSampleData(staffName: string) {
           if (rand() < 0.15) insert("charges", { bookingId: id, category: "laundry", description: "Laundry", quantity: 1, unitPrice: 200, amount: 200, date: checkIn, addedBy: staffName });
         }
         run("UPDATE charges SET amount = round(quantity * unitPrice, 2) WHERE bookingId = ?", id);
+        if (status === "checked_out") run("UPDATE charges SET returnedAt = ?, returnedBy = ? WHERE bookingId = ? AND category = 'laundry'", `${checkOut}T09:00:00.000+05:30`, staffName, id);
         const charges = [{ amount: scalar<number>("SELECT COALESCE(SUM(amount),0) FROM charges WHERE bookingId = ?", id) }];
         const folio = folioOf({ checkInDate: checkIn, checkOutDate: checkOut, ratePerNight: rate, fixedRate: false, discount: scalar<number>("SELECT discount FROM bookings WHERE id = ?", id), gstRate: null, pricesIncludeTax: false }, room.type, charges, []);
         const method = ["booking_com", "makemytrip", "goibibo", "agoda"].includes(source) ? "ota_prepaid" : pick(["cash", "upi", "upi", "card"]);
@@ -155,6 +157,20 @@ export function loadSampleData(staffName: string) {
             generatedAt: `${checkOut}T10:05:00.000+05:30`,
           });
     }
+    if (scalar<number>("SELECT COUNT(*) FROM menu_items") === 0) addSampleMenu();
+    // Six weeks of ordinary costs.
+    const cost = (daysAgo: number, category: string, title: string, amount: number, method: string) => {
+      const date = addDays(today, -daysAgo);
+      insert("expenses", { date, category, title, description: null, amount, method, addedBy: staffName, addedById: null, createdAt: `${date}T18:00:00.000+05:30` });
+    };
+    for (const d of [2, 9, 16, 23, 30, 37]) cost(d, "kitchen", "Vegetables, milk and groceries", 2500 + Math.floor(rand() * 1500), "cash");
+    for (const d of [5, 19, 33]) cost(d, "supplies", "Soap, towels and cleaning items", 1800 + Math.floor(rand() * 900), "upi");
+    for (const d of [7, 36]) {
+      cost(d, "salaries", "Staff salaries", 42000, "bank_transfer");
+      cost(d, "utilities", "Electricity bill", 11000 + Math.floor(rand() * 3000), "upi");
+    }
+    cost(12, "repairs", "AC repair, room 203", 3200, "cash");
+    cost(8, "internet_phone", "Internet bill", 1199, "upi");
     // Rooms whose guests left today need cleaning.
     run("UPDATE rooms SET housekeeping = 'dirty', hkUpdatedAt = ? WHERE id IN (SELECT roomId FROM bookings WHERE status = 'checked_out' AND checkOutDate = ?)", now(), today);
     run("UPDATE rooms SET housekeeping = 'dirty' WHERE id IN (SELECT id FROM rooms ORDER BY roomNumber LIMIT 1 OFFSET 5)");

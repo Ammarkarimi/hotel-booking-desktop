@@ -1,5 +1,5 @@
 // Calls into the main process (the database). Errors carry a message to show the person.
-import type { FullBooking } from "../shared/types";
+import type { FullBooking, UpdateStatus } from "../shared/types";
 
 export interface Bridge {
   call: (method: string, args?: unknown) => Promise<{ ok: true; data: unknown } | { ok: false; error: string }>;
@@ -7,13 +7,14 @@ export interface Bridge {
   print: () => Promise<{ ok: boolean }>;
   savePdf: (name: string) => Promise<string | null>;
   openExternal: (url: string) => Promise<boolean>;
-  saveFile: (name: string, content: string, kind?: "csv" | "lic" | "txt") => Promise<string | null>;
+  saveFile: (name: string, content: string, kind?: "csv" | "lic" | "txt" | "xml") => Promise<string | null>;
   pickFile: (kind: "backup" | "lic") => Promise<string | null>;
   pickFolder: () => Promise<string | null>;
   saveBackupAs: () => Promise<string | null>;
   showFolder: (path: string) => Promise<boolean>;
   readTextFile: (path: string) => Promise<string | null>;
   onPathikStatus: (fn: (s: { bookingId: string; state: "opened" | "waiting" | "filled" | "closed" | "error"; message?: string }) => void) => () => void;
+  onUpdateStatus: (fn: (s: UpdateStatus) => void) => () => void;
   platform: string;
 }
 

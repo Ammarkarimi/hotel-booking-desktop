@@ -116,7 +116,7 @@ export function messageValues(b: FullBooking, s: Settings): Record<string, strin
     check_in_time: clockLabel(s.checkInTime),
     check_out_time: clockLabel(s.checkOutTime),
     checked_in_at: b.actualCheckIn ? formatDateTime(b.actualCheckIn) : "",
-    total: m(b.folio.grandTotal),
+    total: m(b.folio.netTotal),
     paid: m(b.folio.netPaid),
     balance: m(balance),
     invoice_no: b.bill?.invoiceNumber ?? "",

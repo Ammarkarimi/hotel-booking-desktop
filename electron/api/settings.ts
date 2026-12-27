@@ -2,6 +2,7 @@ import { isGujarat } from "../../shared/pathik";
 // Hotel settings: one value per key, merged over the defaults so new settings appear by themselves.
 import { DEFAULT_GST_SLABS, parseGstSlabs, type PricingRules, type TaxRules } from "../../shared/pricing";
 import { DEFAULT_ROOM_TYPES } from "../../shared/format";
+import { parseTallyLedgers } from "../../shared/tally";
 import type { SeasonalRate, Settings } from "../../shared/types";
 import { all, insert, run, tx } from "../db";
 import { fail, log, numberIn, requirePerm, requireStaff, str } from "./context";
@@ -47,6 +48,10 @@ export const DEFAULT_SETTINGS: Settings = {
   autoBackup: true,
   backupFolder: "",
   keepBackups: 30,
+  logo: "",
+  autoUpdate: true,
+  tallyCompany: "",
+  tallyLedgers: {},
 };
 
 let cache: Settings | null = null;
@@ -80,6 +85,13 @@ function sanitize(input: Partial<Settings>): Partial<Settings> {
     const def = (DEFAULT_SETTINGS as unknown as Record<string, unknown>)[key];
     if (typeof def === "number") out[key] = numberIn(value, key, -100, 1e7);
     else if (typeof def === "boolean") out[key] = !!value;
+    else if (key === "logo") {
+      // A small picture only: it is printed on every bill and kept in every backup.
+      const logo = typeof value === "string" ? value : "";
+      if (logo && !/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]+=*$/.test(logo)) fail("The logo must be a PNG or JPG picture");
+      if (logo.length > 700_000) fail("The logo picture is too big. Please choose a smaller one.");
+      out[key] = logo;
+    } else if (key === "tallyLedgers") out[key] = parseTallyLedgers(value);
     else if (typeof def === "string") out[key] = str(value, 4000);
     else out[key] = value;
   }

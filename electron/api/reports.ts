@@ -1,17 +1,32 @@
 // The dashboard and the owner's reports: occupancy, earnings, GST, payments, sources and room types.
 import { addDays, diffDays, eachNight, isDateKey, todayKey } from "../../shared/dates";
 import { round2 } from "../../shared/pricing";
-import type { Bill, BookingRow } from "../../shared/types";
+import { parseTallyLedgers, tallyMastersXml, tallyVouchersXml, type TallyExpense, type TallyInvoice, type TallyNote, type TallyPayment } from "../../shared/tally";
+import type { Bill, BillNote, BookingRow, NoteLine } from "../../shared/types";
 import { all, scalar } from "../db";
 import { fail, requirePerm, requireStaff } from "./context";
 import { bookingRows, folioOf } from "./bookings";
 import { listRooms } from "./rooms";
+import { getSettings } from "./settings";
 
 function range(from: string, to: string) {
   if (!isDateKey(from) || !isDateKey(to)) fail("Please choose the dates");
   if (to < from) fail("The end date must be on or after the start date");
   if (diffDays(from, to) > 3700) fail("Please choose at most 10 years");
   return { from, to };
+}
+
+type NoteRow = Omit<BillNote, "lines"> & { number: number; guestName: string; company: string | null; gstin: string | null; state: string | null; roomNumber: string; invoiceNumber: string; invoiceDate: string };
+
+/** Credit and debit notes made in the period, with the invoice each one corrects. */
+function notesIn(from: string, to: string): NoteRow[] {
+  return all<NoteRow>(
+    `SELECT n.*, b.number, trim(g.firstName || ' ' || g.lastName) AS guestName, g.company, g.gstin, g.state, r.roomNumber, bl.invoiceNumber, bl.invoiceDate
+     FROM bill_notes n JOIN bookings b ON b.id = n.bookingId JOIN bills bl ON bl.bookingId = b.id JOIN guests g ON g.id = b.guestId JOIN rooms r ON r.id = b.roomId
+     WHERE n.noteDate >= ? AND n.noteDate <= ? ORDER BY n.noteDate, n.noteNumber`,
+    from,
+    to
+  );
 }
 
 interface Day {
@@ -104,6 +119,14 @@ export const reportsApi = {
     const dayIndex = new Map(days.map((d, i) => [d.date, i]));
 
     const stays = bookingRows("b.status IN ('reserved','checked_in','checked_out') AND b.checkInDate < ? AND b.checkOutDate > ?", [end, from]);
+    // Corrections after check-out: the room part changes the stay's earnings, the extras count on their own day.
+    const notes = all<{ bookingId: string; kind: string; roomTaxable: number; roomTax: number; lines: string }>("SELECT bookingId, kind, roomTaxable, roomTax, lines FROM bill_notes");
+    const roomFix = new Map<string, { room: number; tax: number }>();
+    for (const n of notes) {
+      const sign = n.kind === "credit" ? -1 : 1;
+      const x = roomFix.get(n.bookingId) ?? { room: 0, tax: 0 };
+      roomFix.set(n.bookingId, { room: x.room + sign * n.roomTaxable, tax: x.tax + sign * n.roomTax });
+    }
     const byType = new Map<string, { type: string; nights: number; revenue: number }>();
     const bySource = new Map<string, { source: string; bookings: number; nights: number; revenue: number }>();
     let roomNights = 0;
@@ -116,8 +139,9 @@ export const reportsApi = {
       const f = folioOf(b, b.roomType, [], [], bill);
       const nights = f.nights.length ? f.nights : [];
       const gross = nights.reduce((s, n) => s + n.rate, 0) || 1;
-      const share = f.roomAfterDiscount / gross;
-      const taxShare = f.roomTax / gross;
+      const fix = roomFix.get(b.id);
+      const share = (f.roomAfterDiscount + (fix?.room ?? 0)) / gross;
+      const taxShare = (f.roomTax + (fix?.tax ?? 0)) / gross;
       let counted = 0;
       for (const n of nights) {
         const i = dayIndex.get(n.date);
@@ -153,6 +177,11 @@ export const reportsApi = {
       from,
       to
     );
+    for (const n of notes) {
+      for (const l of JSON.parse(n.lines) as NoteLine[]) {
+        if (l.ref !== "room" && l.date >= from && l.date <= to) charges.push({ amount: n.kind === "credit" ? -l.taxable : l.taxable, date: l.date, category: l.category, extrasTaxRate: l.rate });
+      }
+    }
     const settingsExtrasRate = scalar<string>("SELECT value FROM settings WHERE key = 'extrasTaxRate'");
     const defaultExtrasRate = settingsExtrasRate ? Number(JSON.parse(settingsExtrasRate)) : 5;
     const byCategory = new Map<string, number>();
@@ -246,30 +275,127 @@ export const reportsApi = {
       to
     );
     const byRate = new Map<string, { kind: string; rate: number; taxable: number; tax: number; invoices: number }>();
-    const add = (kind: string, rate: number, taxable: number, tax: number) => {
+    const add = (kind: string, rate: number, taxable: number, tax: number, invoices = 1) => {
       if (!taxable && !tax) return;
       const key = `${kind}|${rate}`;
       const r = byRate.get(key) ?? { kind, rate, taxable: 0, tax: 0, invoices: 0 };
       r.taxable += taxable;
       r.tax += tax;
-      r.invoices++;
+      r.invoices += invoices;
       byRate.set(key, r);
     };
     for (const r of rows) {
       add("Room", r.roomTaxRate, r.roomTaxable, r.roomTax);
       add("Food & extras", r.extrasTaxRate, r.extras, r.extrasTax);
     }
-    const sum = (f: (r: (typeof rows)[number]) => number) => round2(rows.reduce((s, r) => s + f(r), 0));
+    // Credit notes take GST off the period they are made in; debit notes add to it.
+    const notes = notesIn(from, to).map((n) => ({ ...n, sign: n.kind === "credit" ? -1 : 1, b2b: !!n.gstin }));
+    for (const n of notes) {
+      add("Room", n.roomTaxRate, n.sign * n.roomTaxable, n.sign * n.roomTax, 0);
+      add("Food & extras", n.extrasTaxRate, n.sign * n.extras, n.sign * n.extrasTax, 0);
+    }
+    const sum = (f: (r: { roomTaxable: number; extras: number; roomTax: number; extrasTax: number; totalAmount: number }) => number) => round2(rows.reduce((s, r) => s + f(r), 0) + notes.reduce((s, n) => s + n.sign * f(n), 0));
     return {
       rows: rows.map((r) => ({ ...r, b2b: !!r.gstin })),
+      notes,
       byRate: [...byRate.values()].map((r) => ({ ...r, taxable: round2(r.taxable), tax: round2(r.tax), cgst: round2(r.tax / 2), sgst: round2(r.tax - round2(r.tax / 2)) })).sort((a, b) => a.kind.localeCompare(b.kind) || a.rate - b.rate),
       totals: {
         invoices: rows.length,
+        notes: notes.length,
         b2b: rows.filter((r) => r.gstin).length,
         taxable: sum((r) => r.roomTaxable + r.extras),
         tax: sum((r) => r.roomTax + r.extrasTax),
         total: sum((r) => r.totalAmount),
       },
+    };
+  },
+
+  /** Earnings before GST minus the costs written down. Nights still to come are left out. */
+  "reports.profit": ({ from, to }: { from: string; to: string }) => {
+    requirePerm("reports");
+    range(from, to);
+    const today = todayKey();
+    const end = to > today && from <= today ? today : to;
+    const s = reportsApi["reports.summary"]({ from, to: end });
+    const costs = all<{ date: string; category: string; amount: number; method: string }>("SELECT date, category, amount, method FROM expenses WHERE date >= ? AND date <= ?", from, end);
+    const byMonth = s.days.length > 31;
+    const periods = new Map<string, { period: string; earnings: number; expenses: number }>();
+    const slot = (date: string) => {
+      const key = byMonth ? date.slice(0, 7) : date;
+      const p = periods.get(key) ?? { period: key, earnings: 0, expenses: 0 };
+      periods.set(key, p);
+      return p;
+    };
+    for (const d of s.days) slot(d.date).earnings += d.roomRevenue + d.extras;
+    const byCategory = new Map<string, number>();
+    for (const c of costs) {
+      slot(c.date).expenses += c.amount;
+      byCategory.set(c.category, (byCategory.get(c.category) ?? 0) + c.amount);
+    }
+    const expenses = round2(costs.reduce((x, c) => x + c.amount, 0));
+    const earnings = s.totals.revenue;
+    return {
+      from,
+      to: end,
+      byMonth,
+      rooms: s.totals.roomRevenue,
+      extras: s.totals.extras,
+      earnings,
+      expenses,
+      profit: round2(earnings - expenses),
+      margin: earnings > 0 ? ((earnings - expenses) / earnings) * 100 : null,
+      count: costs.length,
+      byCategory: [...byCategory.entries()].map(([category, amount]) => ({ category, amount: round2(amount) })).sort((a, b) => b.amount - a.amount),
+      periods: [...periods.values()].map((p) => ({ period: p.period, earnings: round2(p.earnings), expenses: round2(p.expenses), profit: round2(p.earnings - p.expenses) })),
+    };
+  },
+
+  /** The two files for Tally: the ledgers (import first), then the invoices, corrections, payments and costs. */
+  "reports.tally": ({ from, to, withExpenses }: { from: string; to: string; withExpenses?: boolean }) => {
+    requirePerm("reports");
+    range(from, to);
+    const s = getSettings();
+    const guest = "trim(g.firstName || ' ' || g.lastName) AS guestName, g.company, g.gstin, g.state";
+    const invoices = all<TallyInvoice>(
+      `SELECT bl.id, bl.invoiceNumber, bl.invoiceDate AS date, b.number AS bookingNumber, ${guest}, r.roomNumber AS room, bl.roomTaxable, bl.extras AS extrasTaxable, bl.roomTax, bl.extrasTax
+       FROM bills bl JOIN bookings b ON b.id = bl.bookingId JOIN guests g ON g.id = b.guestId JOIN rooms r ON r.id = b.roomId
+       WHERE bl.invoiceDate >= ? AND bl.invoiceDate <= ? ORDER BY bl.invoiceDate, bl.invoiceNumber`,
+      from,
+      to
+    );
+    const notes: TallyNote[] = notesIn(from, to).map((n) => ({
+      id: n.id,
+      kind: n.kind,
+      invoiceNumber: n.noteNumber,
+      againstInvoice: n.invoiceNumber,
+      reason: n.reason,
+      date: n.noteDate,
+      bookingNumber: n.number,
+      guestName: n.guestName,
+      company: n.company,
+      gstin: n.gstin,
+      state: n.state,
+      room: n.roomNumber,
+      roomTaxable: n.roomTaxable,
+      extrasTaxable: n.extras,
+      roomTax: n.roomTax,
+      extrasTax: n.extrasTax,
+    }));
+    const payments = all<TallyPayment>(
+      `SELECT * FROM (
+         SELECT p.id, substr(p.paidAt, 1, 10) AS date, b.number AS bookingNumber, bl.invoiceNumber, ${guest}, p.amount, p.method, p.type, p.reference, p.paidAt,
+           ROW_NUMBER() OVER (PARTITION BY p.bookingId ORDER BY p.paidAt, p.rowid) AS seq
+         FROM payments p JOIN bookings b ON b.id = p.bookingId JOIN guests g ON g.id = b.guestId LEFT JOIN bills bl ON bl.bookingId = b.id
+       ) WHERE date >= ? AND date <= ? ORDER BY paidAt`,
+      from,
+      to
+    );
+    const expenses = withExpenses ? all<TallyExpense>("SELECT id, date, category, title, description, amount, method, addedBy FROM expenses WHERE date >= ? AND date <= ? ORDER BY date, createdAt", from, to) : [];
+    const data = { company: s.tallyCompany, invoices, notes, payments, expenses, ledgers: parseTallyLedgers(s.tallyLedgers) };
+    return {
+      masters: tallyMastersXml(data),
+      vouchers: tallyVouchersXml(data),
+      counts: { invoices: invoices.length, notes: notes.length, payments: payments.length, expenses: expenses.length },
     };
   },
 

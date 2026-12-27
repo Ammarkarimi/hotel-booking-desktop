@@ -2,7 +2,7 @@
 
 Desktop software for small and mid-size hotels, guest houses and homestays. It installs once
 and then **runs completely on the hotel's own computer**: every booking, guest, bill and payment
-is stored in a database file on that PC. No internet, no server and no hosting cost. Hotels pay
+is stored in a database file on that PC. No internet needed, no server and no hosting cost. Hotels pay
 a **monthly or yearly licence**, entered as a key that only works on their computer.
 
 ![Dashboard](docs/screenshots/dashboard.png)
@@ -16,6 +16,12 @@ a **monthly or yearly licence**, entered as a key that only works on their compu
 | **Room calendar** | Tape chart of every room for 7 / 14 / 21 / 31 days. Click an empty day to book that room, click a stay to open it |
 | **Check-in & check-out** | Early arrival, extend stay, move room, change dates, undo check-in, no-show, cancel, bring a booking back. At check-out you choose to bill the nights stayed or the nights booked; the room is marked for cleaning by itself |
 | **GST bills** | Indian GST slabs by nightly price (0% up to ₹1,000, 5% up to ₹7,500, 18% above — editable), or one flat rate, or no tax. Prices with or without GST included. GST on food and extras. Invoice numbers per financial year (`INV/2026-27/0001`). **Tax invoice** with GSTINs, SAC codes, CGST/SGST, amount in words and a **UPI QR** for any balance; proforma bill; booking confirmation; guest registration card (with Form C details for foreign guests); payment receipt. Print or save as PDF |
+| **Group bookings** | Several rooms for one party: pick the rooms, set each room's price and guests, one advance shared over the rooms, one group payment, one **group bill**. Add a room later. Each room keeps its own GST invoice |
+| **Bill correction** | After check-out the owner or manager types what the bill should have been: a numbered **GST credit note** (`CN/2026-27/0001`) or debit note (`DN/…`) is made against the invoice, which never changes. Counted in the balance, GST register, reports and Tally |
+| **Food menu** | Dishes and prices by section; take an order for a room in a few clicks and it goes on the bill |
+| **Laundry** | Pieces × price on the room's bill, and a list of clothes still to give back |
+| **Expenses & profit** | Costs by kind and payment method; front desk sees only its own; **profit report** by day or month; cash costs come off the shift's cash |
+| **Tally export** | Ledgers and vouchers (sales, receipts, refunds, credit notes, expenses) as XML for TallyPrime / Tally.ERP 9, with the accountant's own ledger names |
 | **Payments** | Cash, UPI, card, bank transfer, paid to the booking site; advances, part payments and refunds; totals by method and by staff member; Excel (CSV) export |
 | **ID check** | Tick each adult's ID after seeing the original (Aadhaar, passport, driving licence…). Only the ID type, the last 4 characters (optional), who checked and when are saved — never a copy. Check-in warns when IDs are missing |
 | **Housekeeping** | Needs cleaning → being cleaned → ready to check → clean. Rooms with guests arriving today come first. Out-of-order rooms. A *Housekeeping* role sees only this board |
@@ -23,7 +29,7 @@ a **monthly or yearly licence**, entered as a key that only works on their compu
 | **WhatsApp messages** | Booking confirmation, welcome at check-in, thank-you at check-out (with the invoice number and Google review link) and payment reminder — filled in from the booking, in the owner's own wording, opened in WhatsApp Desktop or WhatsApp Web ready to send. Every message is logged |
 | **Pathik automation** | For hotels in Gujarat: *Fill in Pathik* opens Pathik (the police guest register, pathik.guru) in its own window and fills its **Add Guest** form from the booking — name, address, district, PIN, state, date of birth, mobile, email, ID type, journey, room, check-in/out dates and times, adults, children, vehicle — and a block for **every other adult** in the room with their name and ID type. The Pathik sign-in is remembered. It lists what Pathik still needs and lets you add it on one screen. Staff add the ID number and photo, press Submit in Pathik, then mark the stay *Entered in Pathik*; the Dashboard lists guests not entered yet. No Chrome extension is needed |
 | **Reports** | Any dates: occupancy, room earnings, ADR, RevPAR, extras, GST collected, money received by method, room types, booking sources, cancellations; charts per day; day-by-day table; **GST invoice register** and GST by rate (for GSTR-1 / 3B); guests who still owe money. Everything downloads for Excel |
-| **Also** | Guest profiles with stay history, VIP and “do not allow” flags; rooms, weekend prices and festival / off-season prices; automatic daily backups; first-run setup wizard; optional sample data for training |
+| **Also** | Guest profiles with stay history, VIP and “do not allow” flags; rooms, weekend prices and festival / off-season prices; the hotel's logo on every printout; automatic daily backups; automatic updates; first-run setup wizard; optional sample data for training |
 
 | | |
 |---|---|
@@ -58,12 +64,23 @@ app, because anyone could make licences for the demo key.
 **On GitHub (recommended):** push the code, then *Actions → Build Windows installer → Run
 workflow*. When it finishes, download the *Artifacts*:
 
-- `Innvela-Hotel-Desk-Setup-1.0.0.exe` — the normal installer (desktop and Start-menu shortcuts)
-- `Innvela-Hotel-Desk-Portable-1.0.0.exe` — runs without installing
-- `Innvela-Hotel-Desk-1.0.0-win-x64.zip`
+- `Innvela-Hotel-Desk-Setup-1.1.0.exe` — the normal installer (desktop and Start-menu shortcuts)
+- `Innvela-Hotel-Desk-Portable-1.1.0.exe` — runs without installing (does not update itself)
+- `Innvela-Hotel-Desk-1.1.0-win-x64.zip`
 
-Pushing a tag such as `v1.0.1` builds the same files and publishes them as a GitHub Release.
-Raise `"version"` in `package.json` for each new release.
+**Sending an update to every hotel:** raise `"version"` in `package.json` (for example to `1.1.1`),
+then on GitHub open *Releases → Draft a new release*, type the tag `v1.1.1`, and press *Publish
+release*. GitHub builds the installer and adds it to the release (about 10 minutes). Every installed
+copy looks for a new version 30 seconds after opening and every 6 hours, downloads it, and installs it
+when the software is closed. What this needs:
+
+- The repository (or the one named in `package.json` → `build.publish`) must be **public**. If you make
+  the code private, publish the releases in a separate public repository and put its name there. Never
+  put a GitHub token in the app.
+- The release must hold `latest.yml`, the Setup `.exe` and its `.blockmap`; the workflow adds them.
+- Copies older than 1.1.0 and portable copies do not update themselves: install the Setup file once.
+- Whoever can publish a release here can put software on every hotel's computer, so protect the GitHub
+  account with two-factor sign-in. A code-signing certificate adds a second check.
 
 **On a Windows PC:** install Node.js 22, then `npm install` and `npm run dist:win`. The files
 appear in `release/`.

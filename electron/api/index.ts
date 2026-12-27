@@ -15,6 +15,9 @@ import { settingsApi, writeSettings, getSettings } from "./settings";
 import { createStaff, staffApi } from "./staff";
 import { loadSampleData } from "./sample-data";
 import { pathikApi } from "./pathik";
+import { expensesApi } from "./expenses";
+import { servicesApi } from "./services";
+import { checkForUpdates, installUpdate, updateStatus } from "../updates";
 
 type Handler = (args: never) => unknown;
 
@@ -59,6 +62,10 @@ const systemApi = {
     return true;
   },
 
+  "updates.status": () => updateStatus(),
+  "updates.check": () => (requireStaff(), checkForUpdates(true)),
+  "updates.install": () => (requireStaff(), installUpdate()),
+
   "backup.status": () => {
     requirePerm("settings");
     return { folder: backupFolder(), backups: listBackups().slice(0, 50), lastBackupAt: scalar<string>("SELECT value FROM meta WHERE key = 'last_backup_at'") };
@@ -98,10 +105,12 @@ const handlers: Record<string, Handler> = {
   ...(bookingsApi as Record<string, Handler>),
   ...(reportsApi as Record<string, Handler>),
   ...(pathikApi as Record<string, Handler>),
+  ...(expensesApi as Record<string, Handler>),
+  ...(servicesApi as Record<string, Handler>),
 };
 
 // What still works when the licence has run out: signing in, the licence screen and backups.
-const ALWAYS = new Set(["app.info", "license.info", "license.activate", "auth.users", "auth.login", "auth.logout", "auth.session", "settings.get", "backup.status", "backup.now", "backup.saveAs", "setup.complete"]);
+const ALWAYS = new Set(["app.info", "license.info", "license.activate", "auth.users", "auth.login", "auth.logout", "auth.session", "settings.get", "backup.status", "backup.now", "backup.saveAs", "setup.complete", "updates.status", "updates.check", "updates.install"]);
 
 export async function handle(method: string, args: unknown): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> {
   const fn = handlers[method];

@@ -68,7 +68,7 @@ export function PaymentDialog({ open, onClose, booking, refund, onDone }: { open
       }
     >
       <div className="mb-3 rounded-md bg-slate-50 px-3 py-2">
-        <Row label="Bill total">{money2(booking.folio.grandTotal, cur)}</Row>
+        <Row label="Bill total">{money2(booking.folio.netTotal, cur)}</Row>
         <Row label="Paid so far">{money2(booking.folio.netPaid, cur)}</Row>
         <Row label={due >= 0 ? "Balance to pay" : "Paid too much"} strong>
           {money2(Math.abs(due), cur)}

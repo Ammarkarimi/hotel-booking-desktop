@@ -1,5 +1,5 @@
 // Printouts in their own window: GST tax invoice / proforma bill, booking confirmation, guest
-// registration card, payment receipt and the GST invoice register. Print or save as PDF.
+// registration card, payment receipt, credit and debit notes, the group bill and the GST invoice register. Print or save as PDF.
 import { useEffect, useState, type ReactNode } from "react";
 import { useParams } from "react-router-dom";
 import QRCode from "qrcode";
@@ -9,14 +9,19 @@ import { Button, Loading } from "../components/ui";
 import { amountInWords } from "../../shared/words";
 import { clockLabel, formatDate, formatDateTime, todayKey } from "../../shared/dates";
 import { INDIAN_STATES, label, money2, sacFor } from "../../shared/format";
-import type { FullBooking, Settings } from "../../shared/types";
+import { summarizeGroup } from "../../shared/groups";
+import type { BillNote, FullBooking, Settings } from "../../shared/types";
 
 export function PrintView() {
-  const { kind = "invoice", id = "" } = useParams();
+  const { kind = "invoice", id: route = "" } = useParams();
+  // A credit or debit note is /print/note/<booking>_<note>.
+  const [id, noteId] = kind === "note" ? route.split("_") : [route, ""];
   const [settings, setSettings] = useState<Settings | null>(null);
   const [booking, setBooking] = useState<FullBooking | null>(null);
+  const [group, setGroup] = useState<FullBooking[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
+    if (kind === "group") void api<FullBooking[]>("groups.bookings", { bookingId: id }).then(setGroup).catch((e) => setError(String(e.message ?? e)));
     void api<Settings>("settings.get").then(setSettings);
     if (kind !== "gst") void api<FullBooking>("bookings.get", { id }).then(setBooking).catch((e) => setError(String(e.message ?? e)));
   }, [kind, id]);
@@ -24,13 +29,15 @@ export function PrintView() {
     document.body.classList.add("print-body");
     document.body.style.overflow = "auto";
   }, []);
-  const title = kind === "invoice" ? (booking?.bill ? `Invoice ${booking.bill.invoiceNumber}` : `Bill ${booking?.number ?? ""}`) : kind === "grc" ? `Registration card ${booking?.number ?? ""}` : kind === "confirmation" ? `Booking confirmation ${booking?.number ?? ""}` : kind === "receipt" ? `Receipt ${booking?.number ?? ""}` : `GST register ${id}`;
+  const note = booking?.notesIssued.find((n) => n.id === noteId);
+  const title = kind === "note" ? `${note?.kind === "debit" ? "Debit" : "Credit"} note ${note?.noteNumber ?? ""}` : kind === "group" ? `Group bill ${booking?.group?.name ?? booking?.number ?? ""}` : kind === "invoice" ? (booking?.bill ? `Invoice ${booking.bill.invoiceNumber}` : `Bill ${booking?.number ?? ""}`) : kind === "grc" ? `Registration card ${booking?.number ?? ""}` : kind === "confirmation" ? `Booking confirmation ${booking?.number ?? ""}` : kind === "receipt" ? `Receipt ${booking?.number ?? ""}` : `GST register ${id}`;
   useEffect(() => {
     document.title = title;
   }, [title]);
 
   if (error) return <p className="p-8 text-red-600">{error}</p>;
-  if (!settings || (kind !== "gst" && !booking)) return <Loading />;
+  if (!settings || (kind !== "gst" && !booking) || (kind === "group" && !group.length)) return <Loading />;
+  if (kind === "note" && !note) return <p className="p-8 text-red-600">This note was not found.</p>;
   return (
     <div className="min-h-full bg-slate-200 pb-10">
       <div className="no-print sticky top-0 z-10 flex items-center gap-2 border-b border-slate-300 bg-white px-4 py-2 shadow-sm">
@@ -50,6 +57,8 @@ export function PrintView() {
         {kind === "confirmation" && <Confirmation b={booking!} s={settings} />}
         {kind === "grc" && <Registration b={booking!} s={settings} />}
         {kind === "receipt" && <Receipt b={booking!} s={settings} />}
+        {kind === "note" && <CorrectionNote b={booking!} n={note!} s={settings} />}
+        {kind === "group" && <GroupBill rooms={group} s={settings} />}
         {kind === "gst" && <GstRegister range={id} s={settings} />}
       </div>
     </div>
@@ -59,7 +68,8 @@ export function PrintView() {
 function Header({ s, title, sub }: { s: Settings; title: string; sub?: ReactNode }) {
   return (
     <div className="flex items-start justify-between gap-6 border-b-2 border-slate-800 pb-3">
-      <div>
+      {s.logo && <img src={s.logo} alt="" className="max-h-[22mm] max-w-[45mm] shrink-0 object-contain" />}
+      <div className={s.logo ? "flex-1" : ""}>
         <h1 className="text-[22px] leading-tight font-bold">{s.hotelName}</h1>
         {s.legalName && s.legalName !== s.hotelName && <p className="text-[12px]">{s.legalName}</p>}
         {s.tagline && <p className="text-[12px] text-slate-600">{s.tagline}</p>}
@@ -228,6 +238,17 @@ function Invoice({ b, s }: { b: FullBooking; s: Settings }) {
               <td className="py-1.5">Total</td>
               <td className="text-right">{money2(f.grandTotal, cur)}</td>
             </tr>
+            {b.notesIssued.map((n) => (
+              <tr key={n.id}>
+                <td className="py-0.5">
+                  {n.kind === "credit" ? "Credit note" : "Debit note"} {n.noteNumber}
+                </td>
+                <td className="text-right">
+                  {n.kind === "credit" ? "− " : ""}
+                  {money2(n.totalAmount, cur)}
+                </td>
+              </tr>
+            ))}
             <tr>
               <td className="py-0.5">Paid</td>
               <td className="text-right">{money2(f.netPaid, cur)}</td>
@@ -271,6 +292,216 @@ function Invoice({ b, s }: { b: FullBooking; s: Settings }) {
           <p className="text-[11px] text-slate-500">Authorised signatory</p>
         </div>
       </div>
+    </>
+  );
+}
+
+function CorrectionNote({ b, n, s }: { b: FullBooking; n: BillNote; s: Settings }) {
+  const cur = s.currency;
+  const half = (x: number) => Math.round((x / 2) * 100) / 100;
+  const credit = n.kind === "credit";
+  return (
+    <>
+      <Header s={s} title={credit ? "Credit Note" : "Debit Note"} sub={<>No. <b>{n.noteNumber}</b><br />Date {formatDate(n.noteDate)}</>} />
+      <div className="mt-3 grid grid-cols-2 gap-6">
+        <div>
+          <p className="mb-1 text-[10.5px] font-bold text-slate-500 uppercase">{credit ? "Credit to" : "Billed to"}</p>
+          <p className="text-[14px] font-semibold">{b.guest.company || b.guestName}</p>
+          {b.guest.company && <p>Guest: {b.guestName}</p>}
+          {(b.guest.address || b.guest.city) && <p>{[b.guest.address, b.guest.city, b.guest.state, b.guest.pinCode].filter(Boolean).join(", ")}</p>}
+          <p>{b.guest.phone}</p>
+          {b.guest.gstin && <p className="font-semibold">GSTIN: {b.guest.gstin}</p>}
+        </div>
+        <div>
+          <Info l="Against invoice">{b.bill?.invoiceNumber}</Info>
+          <Info l="Invoice date">{b.bill ? formatDate(b.bill.invoiceDate) : ""}</Info>
+          <Info l="Booking no.">#{b.number}</Info>
+          <Info l="Room">{b.room.roomNumber}</Info>
+          <Info l="Reason">{n.reason}</Info>
+        </div>
+      </div>
+      <table className="mt-4 w-full border-collapse">
+        <thead>
+          <tr className="border-y border-slate-800 text-left">
+            <th className="py-1.5 pr-2">{credit ? "Taken off" : "Added"}</th>
+            <th className="py-1.5 pr-2">SAC</th>
+            <th className="py-1.5 pr-2 text-right">GST %</th>
+            <th className="py-1.5 text-right">Amount</th>
+          </tr>
+        </thead>
+        <tbody>
+          {n.lines.map((l, i) => (
+            <tr key={i} className="border-b border-slate-200">
+              <td className="py-1.5 pr-2">{l.description}</td>
+              <td className="pr-2">{l.sac}</td>
+              <td className="pr-2 text-right">{l.rate}%</td>
+              <td className="text-right">{money2(l.taxable, cur)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="mt-3 flex justify-end">
+        <table className="w-80">
+          <tbody>
+            <tr>
+              <td className="py-0.5">Taxable value</td>
+              <td className="text-right">{money2(n.roomTaxable + n.extras, cur)}</td>
+            </tr>
+            <tr>
+              <td className="py-0.5">CGST</td>
+              <td className="text-right">{money2(half(n.roomTax) + half(n.extrasTax), cur)}</td>
+            </tr>
+            <tr>
+              <td className="py-0.5">SGST</td>
+              <td className="text-right">{money2(n.roomTax + n.extrasTax - half(n.roomTax) - half(n.extrasTax), cur)}</td>
+            </tr>
+            <tr className="border-y border-slate-800 text-[14px] font-bold">
+              <td className="py-1.5">{credit ? "Total credit" : "Total"}</td>
+              <td className="text-right">{money2(n.totalAmount, cur)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-2">
+        <span className="text-slate-500">Amount in words:</span> <b>{amountInWords(n.totalAmount, cur)}</b>
+      </p>
+      <Signature s={s} />
+    </>
+  );
+}
+
+function Signature({ s }: { s: Settings }) {
+  return (
+    <div className="mt-14 flex justify-end">
+      <div className="text-center">
+        <p className="border-t border-slate-400 px-6 pt-1">For {s.legalName || s.hotelName}</p>
+        <p className="text-[11px] text-slate-500">Authorised signatory</p>
+      </div>
+    </div>
+  );
+}
+
+/** One statement for all rooms booked together. Each room still has its own GST invoice. */
+function GroupBill({ rooms, s }: { rooms: FullBooking[]; s: Settings }) {
+  const cur = s.currency;
+  const live = rooms.filter((b) => b.status !== "cancelled" && b.status !== "no_show");
+  const first = rooms[0];
+  const g = first.group ?? summarizeGroup("", first.guestName, []);
+  const payments = rooms.flatMap((b) => b.payments.map((p) => ({ ...p, roomNumber: b.room.roomNumber }))).sort((a, b) => a.paidAt.localeCompare(b.paidAt));
+  const extras = live.flatMap((b) => b.charges.map((c) => ({ ...c, roomNumber: b.room.roomNumber })));
+  const sum = (f: (b: FullBooking) => number) => live.reduce((x, b) => x + f(b), 0);
+  return (
+    <>
+      <Header s={s} title="Group Bill" sub={<>{g.name}<br />{formatDate(todayKey())}</>} />
+      <div className="mt-3 grid grid-cols-2 gap-6">
+        <div>
+          <p className="mb-1 text-[10.5px] font-bold text-slate-500 uppercase">Billed to</p>
+          <p className="text-[14px] font-semibold">{first.guest.company || g.name || first.guestName}</p>
+          <p>Contact: {first.guestName}, {first.guest.phone}</p>
+          {first.guest.gstin && <p className="font-semibold">GSTIN: {first.guest.gstin}</p>}
+        </div>
+        <div>
+          <Info l="Rooms">{live.length}</Info>
+          <Info l="Guests">
+            {g.adults} adult(s){g.children ? `, ${g.children} child(ren)` : ""}
+          </Info>
+        </div>
+      </div>
+      <table className="mt-4 w-full border-collapse text-[11.5px]">
+        <thead>
+          <tr className="border-y border-slate-800 text-left">
+            <th className="py-1.5">Room</th>
+            <th>Stay</th>
+            <th>Invoice</th>
+            <th className="text-right">Room</th>
+            <th className="text-right">Extras</th>
+            <th className="text-right">GST</th>
+            <th className="text-right">Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          {live.map((b) => (
+            <tr key={b.id} className="border-b border-slate-200">
+              <td className="py-1.5">
+                <b>{b.room.roomNumber}</b> {label(b.room.type)}
+              </td>
+              <td>
+                {formatDate(b.checkInDate)} to {formatDate(b.checkOutDate)}
+              </td>
+              <td>
+                {b.bill?.invoiceNumber ?? "Not checked out"}
+                {b.notesIssued.map((n) => (
+                  <span key={n.id} className="block text-slate-500">
+                    {n.noteNumber}: {n.kind === "credit" ? "− " : "+ "}
+                    {money2(n.totalAmount, cur)}
+                  </span>
+                ))}
+              </td>
+              <td className="text-right">{money2(b.folio.roomAfterDiscount, cur)}</td>
+              <td className="text-right">{money2(b.folio.extrasTotal, cur)}</td>
+              <td className="text-right">{money2(b.folio.taxTotal, cur)}</td>
+              <td className="text-right">{money2(b.folio.netTotal, cur)}</td>
+            </tr>
+          ))}
+          <tr className="border-y border-slate-800 text-[13px] font-bold">
+            <td className="py-1.5" colSpan={3}>
+              Total
+            </td>
+            <td className="text-right">{money2(sum((b) => b.folio.roomAfterDiscount), cur)}</td>
+            <td className="text-right">{money2(sum((b) => b.folio.extrasTotal), cur)}</td>
+            <td className="text-right">{money2(sum((b) => b.folio.taxTotal), cur)}</td>
+            <td className="text-right">{money2(g.total, cur)}</td>
+          </tr>
+        </tbody>
+      </table>
+      <div className="mt-3 ml-auto w-72">
+        <div className="flex justify-between py-0.5">
+          <span>Paid</span>
+          <span>{money2(g.paid, cur)}</span>
+        </div>
+        <div className="flex justify-between border-t border-slate-800 py-1 text-[14px] font-bold">
+          <span>{g.balance >= 0 ? "Balance due" : "Refund due"}</span>
+          <span>{money2(Math.abs(g.balance), cur)}</span>
+        </div>
+      </div>
+      <p className="mt-2">
+        <span className="text-slate-500">Total in words:</span> <b>{amountInWords(g.total, cur)}</b>
+      </p>
+      {extras.length > 0 && (
+        <div className="mt-4">
+          <p className="mb-1 text-[10.5px] font-bold text-slate-500 uppercase">Extras (before GST)</p>
+          {extras.map((c) => (
+            <p key={c.id} className="flex justify-between border-b border-slate-100 py-0.5">
+              <span>
+                Room {c.roomNumber} · {formatDate(c.date)} · {c.description}
+                {c.quantity !== 1 ? ` × ${c.quantity}` : ""}
+              </span>
+              <span>{money2(c.amount, cur)}</span>
+            </p>
+          ))}
+        </div>
+      )}
+      {payments.length > 0 && (
+        <div className="mt-4">
+          <p className="mb-1 text-[10.5px] font-bold text-slate-500 uppercase">Payments</p>
+          {payments.map((p) => (
+            <p key={p.id} className="flex justify-between border-b border-slate-100 py-0.5">
+              <span>
+                {formatDateTime(p.paidAt)} · {label(p.method)} · room {p.roomNumber}
+                {p.reference ? ` · ${p.reference}` : ""}
+                {p.type === "refund" ? " (refund)" : ""}
+              </span>
+              <span>
+                {p.type === "refund" ? "− " : ""}
+                {money2(p.amount, cur)}
+              </span>
+            </p>
+          ))}
+        </div>
+      )}
+      {g.balance >= 1 && <PayQr s={s} amount={g.balance} note={`Group ${first.number}`} />}
+      <p className="mt-6 text-[11px] text-slate-500">This is a summary of all the rooms. {s.taxMode === "none" ? "Each room has its own invoice" : "Each room has its own GST tax invoice"}, made at check-out.</p>
+      <Signature s={s} />
     </>
   );
 }
@@ -456,7 +687,7 @@ function Receipt({ b, s }: { b: FullBooking; s: Settings }) {
         </div>
         <div className="flex justify-between">
           <span>Bill total</span>
-          <span>{money2(b.folio.grandTotal, cur)}</span>
+          <span>{money2(b.folio.netTotal, cur)}</span>
         </div>
         <div className="flex justify-between">
           <span>Balance</span>
@@ -476,7 +707,8 @@ function Receipt({ b, s }: { b: FullBooking; s: Settings }) {
 interface GstData {
   rows: Array<{ id: string; invoiceNumber: string; invoiceDate: string; guestName: string; company: string | null; gstin: string | null; roomTaxable: number; extras: number; roomTax: number; extrasTax: number; totalAmount: number }>;
   byRate: Array<{ kind: string; rate: number; taxable: number; cgst: number; sgst: number; tax: number }>;
-  totals: { invoices: number; taxable: number; tax: number; total: number };
+  notes: Array<{ id: string; kind: string; sign: number; noteNumber: string; noteDate: string; invoiceNumber: string; guestName: string; company: string | null; gstin: string | null; roomTaxable: number; extras: number; roomTax: number; extrasTax: number; totalAmount: number }>;
+  totals: { invoices: number; notes: number; taxable: number; tax: number; total: number };
 }
 
 function GstRegister({ range, s }: { range: string; s: Settings }) {
@@ -514,9 +746,26 @@ function GstRegister({ range, s }: { range: string; s: Settings }) {
               <td className="text-right">{money2(r.totalAmount, cur)}</td>
             </tr>
           ))}
+          {d.notes.map((n) => (
+            <tr key={n.id} className="border-b border-slate-200">
+              <td className="py-1">
+                {n.noteNumber}
+                <span className="block text-slate-500">
+                  {n.kind === "credit" ? "Credit" : "Debit"} note for {n.invoiceNumber}
+                </span>
+              </td>
+              <td>{formatDate(n.noteDate)}</td>
+              <td>{n.company || n.guestName}</td>
+              <td>{n.gstin}</td>
+              <td className="text-right">{money2(n.sign * (n.roomTaxable + n.extras), cur)}</td>
+              <td className="text-right">{money2((n.sign * (n.roomTax + n.extrasTax)) / 2, cur)}</td>
+              <td className="text-right">{money2((n.sign * (n.roomTax + n.extrasTax)) / 2, cur)}</td>
+              <td className="text-right">{money2(n.sign * n.totalAmount, cur)}</td>
+            </tr>
+          ))}
           <tr className="border-y border-slate-800 font-bold">
             <td className="py-1" colSpan={4}>
-              Total ({d.totals.invoices} invoices)
+              Total ({d.totals.invoices} invoices{d.totals.notes ? `, ${d.totals.notes} credit / debit notes` : ""})
             </td>
             <td className="text-right">{money2(d.totals.taxable, cur)}</td>
             <td className="text-right">{money2(d.totals.tax / 2, cur)}</td>

@@ -135,6 +135,10 @@ export interface Folio {
   paid: number;
   refunded: number;
   netPaid: number;
+  /** Credit and debit notes made after check-out (negative = taken off). */
+  adjustment: number;
+  /** What the guest has to pay in all: the bill and its corrections. */
+  netTotal: number;
   balance: number;
 }
 
@@ -202,6 +206,8 @@ export function computeFolio(input: FolioInput): Folio {
     paid,
     refunded,
     netPaid,
+    adjustment: 0,
+    netTotal: grandTotal,
     balance: round2(grandTotal - netPaid),
   };
 }

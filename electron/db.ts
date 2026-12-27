@@ -362,6 +362,61 @@ const MIGRATIONS: string[] = [
   CREATE INDEX IF NOT EXISTS activity_booking ON activity (bookingId);
   CREATE INDEX IF NOT EXISTS guests_name ON guests (firstName, lastName);
   `,
+  // 4: rooms booked together, laundry given and returned, expenses, the food menu, and credit and
+  // debit notes. Laundry from before this version counts as returned.
+  `
+  ALTER TABLE bookings ADD COLUMN groupId TEXT;
+  ALTER TABLE bookings ADD COLUMN groupName TEXT;
+  CREATE INDEX bookings_group ON bookings (groupId);
+  ALTER TABLE charges ADD COLUMN returnedAt TEXT;
+  ALTER TABLE charges ADD COLUMN returnedBy TEXT;
+  UPDATE charges SET returnedAt = date WHERE category = 'laundry';
+  CREATE INDEX charges_category ON charges (category);
+
+  CREATE TABLE expenses (
+    id TEXT PRIMARY KEY,
+    date TEXT NOT NULL,
+    category TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    amount REAL NOT NULL,
+    method TEXT NOT NULL DEFAULT 'cash',
+    addedBy TEXT,
+    addedById TEXT,
+    createdAt TEXT NOT NULL
+  );
+  CREATE INDEX expenses_date ON expenses (date);
+
+  CREATE TABLE menu_items (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'Food',
+    price REAL NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    sortOrder INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE bill_notes (
+    id TEXT PRIMARY KEY,
+    bookingId TEXT NOT NULL REFERENCES bookings (id),
+    kind TEXT NOT NULL,
+    noteNumber TEXT NOT NULL UNIQUE,
+    noteDate TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    roomTaxable REAL NOT NULL DEFAULT 0,
+    roomTaxRate REAL NOT NULL DEFAULT 0,
+    roomTax REAL NOT NULL DEFAULT 0,
+    extras REAL NOT NULL DEFAULT 0,
+    extrasTaxRate REAL NOT NULL DEFAULT 0,
+    extrasTax REAL NOT NULL DEFAULT 0,
+    totalAmount REAL NOT NULL,
+    lines TEXT NOT NULL,
+    createdBy TEXT NOT NULL,
+    createdAt TEXT NOT NULL
+  );
+  CREATE INDEX bill_notes_booking ON bill_notes (bookingId);
+  CREATE INDEX bill_notes_date ON bill_notes (noteDate);
+  `,
 ];
 
 function migrate() {

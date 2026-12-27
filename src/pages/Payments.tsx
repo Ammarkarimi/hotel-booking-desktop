@@ -7,6 +7,7 @@ import { useApp } from "../state";
 import { Badge, Button, Empty, Input, Loading, Page, PageHeader, Panel, Row, Select, cx, useLoad } from "../components/ui";
 import { addDays, formatDateTime, monthStart, todayKey } from "../../shared/dates";
 import { PAYMENT_METHODS, label, money, money2 } from "../../shared/format";
+import type { Expense } from "../../shared/types";
 
 interface PayRow {
   id: string;
@@ -25,12 +26,14 @@ interface PayRow {
 
 export function Payments() {
   const navigate = useNavigate();
-  const { settings } = useApp();
+  const { settings, can } = useApp();
   const today = todayKey();
   const [from, setFrom] = useState(today);
   const [to, setTo] = useState(today);
   const [method, setMethod] = useState("");
   const { data, loading } = useLoad(() => api<PayRow[]>("payments.list", { from, to, method: method || undefined }), [from, to, method]);
+  const { data: costs } = useLoad(() => api<Expense[]>("expenses.list", { from, to }), [from, to]);
+  const cashCosts = (costs ?? []).filter((e) => e.method === "cash").reduce((s, e) => s + e.amount, 0);
   const rows = data ?? [];
   const cur = settings?.currency;
   const byMethod = new Map<string, number>();
@@ -133,6 +136,14 @@ export function Payments() {
               </Row>
             ))}
             {byMethod.size === 0 && <p className="text-[13px] text-slate-400">—</p>}
+            {cashCosts > 0 && !method && (
+              <div className="mt-1 border-t border-slate-100 pt-1">
+                <Row label={can("reports") ? "Expenses paid in cash" : "My expenses paid in cash"}>− {money(cashCosts, cur)}</Row>
+                <Row label="Cash left" strong>
+                  {money((byMethod.get("cash") ?? 0) - cashCosts, cur)}
+                </Row>
+              </div>
+            )}
           </Panel>
           <Panel title="By staff">
             {[...byStaff.entries()].map(([s, v]) => (

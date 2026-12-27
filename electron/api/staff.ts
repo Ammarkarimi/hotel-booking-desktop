@@ -83,6 +83,8 @@ export function shiftSummary(staffName: string, from: string, to: string): Shift
     if (sign > 0) received += p.amount;
     else refunded += p.amount;
   }
+  // Costs this person paid out of the drawer during the shift.
+  const cashExpenses = scalar<number>("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE addedBy = ? AND method = 'cash' AND createdAt >= ? AND createdAt <= ? AND date >= ?", staffName, from, to, from.slice(0, 10));
   const count = (action: string) => scalar<number>("SELECT COUNT(*) FROM activity WHERE staffName = ? AND action = ? AND createdAt >= ? AND createdAt <= ?", staffName, action, from, to);
   return {
     checkIns: count("Checked in"),
@@ -90,7 +92,8 @@ export function shiftSummary(staffName: string, from: string, to: string): Shift
     bookings: count("New booking"),
     received,
     refunded,
-    cash: byMethod.cash ?? 0,
+    cash: (byMethod.cash ?? 0) - cashExpenses,
+    cashExpenses,
     byMethod,
   };
 }

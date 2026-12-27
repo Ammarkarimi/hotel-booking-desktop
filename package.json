@@ -1,7 +1,7 @@
 {
   "name": "innvela-desktop",
   "productName": "Innvela Hotel Desk",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Offline hotel management software for Windows: bookings, calendar, check-in/out, GST bills, payments, ID checks, housekeeping, staff sign-ins, WhatsApp messages and reports. All data stays on the computer.",
   "author": "Innvela",
   "license": "UNLICENSED",
@@ -28,6 +28,7 @@
     "@types/react-dom": "^19.3.0",
     "electron": "^45.4.1",
     "electron-builder": "^26.18.0",
+    "electron-updater": "^6.8.11",
     "esbuild": "^0.25.12",
     "lucide-react": "^1.77.0",
     "qrcode": "^1.5.4",
@@ -43,6 +44,11 @@
     "appId": "com.innvela.hoteldesk",
     "productName": "Innvela Hotel Desk",
     "copyright": "Copyright © Innvela",
+    "publish": {
+      "provider": "github",
+      "owner": "Ammarkarimi",
+      "repo": "hotel-booking-desktop"
+    },
     "directories": {
       "output": "release",
       "buildResources": "build"

@@ -1,11 +1,15 @@
 // One booking: the stay, the bill, payments, ID checks, WhatsApp messages and every action.
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ArrowLeft, Ban, ShieldCheck, BedDouble, CalendarClock, CheckCircle2, Crown, FileText, IdCard, IndianRupee, LogIn, LogOut, MessageCircle, MoreHorizontal, Pencil, Plus, Printer, RotateCcw, Trash2, Undo2, UserRound, Receipt, ClipboardList } from "lucide-react";
+import { ArrowLeft, Ban, ShieldCheck, BedDouble, CalendarClock, CheckCircle2, Crown, FileText, IdCard, IndianRupee, LogIn, LogOut, MessageCircle, MoreHorizontal, Pencil, Plus, Printer, RotateCcw, Shirt, Trash2, Undo2, UserRound, UtensilsCrossed, Receipt, ReceiptText, ClipboardList } from "lucide-react";
 import { api, bridge, errorText } from "../api";
 import { useApp } from "../state";
 import { Badge, Button, Confirm, Loading, Note, Page, Panel, Row, StatusBadge, cx, useLoad } from "../components/ui";
 import { CancelDialog, ChargeDialog, CheckInDialog, CheckOutDialog, EditStayDialog, IdDialog, NotesDialog, PaymentDialog, PriceDialog } from "../components/booking/Dialogs";
+import { BillNotes, CorrectBillDialog } from "../components/booking/CorrectBill";
+import { GroupPanel, GroupPaymentDialog } from "../components/booking/Group";
+import { OrderFoodDialog } from "../components/FoodOrder";
+import { LaundryDialog } from "./Laundry";
 import { WhatsAppDialog } from "../components/WhatsAppDialog";
 import { PathikDialog } from "../components/PathikDialog";
 import { formatDate, formatDateTime, formatShortDate, todayKey } from "../../shared/dates";
@@ -14,7 +18,7 @@ import { MESSAGE_TITLES, type MessageKind } from "../../shared/messages";
 import { VEHICLE_LABELS } from "../../shared/pathik";
 import type { ActivityEntry, FullBooking } from "../../shared/types";
 
-type DialogName = "pathik" | "pay" | "refund" | "charge" | "checkin" | "checkout" | "cancel" | "noshow" | "edit" | "price" | "notes" | "id" | "wa" | "delete" | "undo" | null;
+type DialogName = "food" | "laundry" | "correct" | "grouppay" | "pathik" | "pay" | "refund" | "charge" | "checkin" | "checkout" | "cancel" | "noshow" | "edit" | "price" | "notes" | "id" | "wa" | "delete" | "undo" | null;
 
 export function BookingDetail() {
   const { id } = useParams();
@@ -96,7 +100,8 @@ export function BookingDetail() {
             {b.guest.blacklisted && <Badge tone="red">Do not allow</Badge>}
           </div>
           <p className="text-[13px] text-slate-500">
-            Booking #{b.number} · Room {b.room.roomNumber} ({label(b.room.type)}) · {formatShortDate(b.checkInDate)} → {formatShortDate(b.checkOutDate)} · {f.nightCount} night{f.nightCount > 1 ? "s" : ""} · {label(b.source)}
+            Booking #{b.number}
+            {b.group ? ` (group ${b.group.name})` : ""} · Room {b.room.roomNumber} ({label(b.room.type)}) · {formatShortDate(b.checkInDate)} → {formatShortDate(b.checkOutDate)} · {f.nightCount} night{f.nightCount > 1 ? "s" : ""} · {label(b.source)}
             {b.otaReference ? ` (${b.otaReference})` : ""}
           </p>
         </div>
@@ -131,7 +136,10 @@ export function BookingDetail() {
                 <MenuBtn icon={<FileText />} onClick={() => print("confirmation")}>Print booking confirmation</MenuBtn>
                 <MenuBtn icon={<ClipboardList />} onClick={() => print("grc")}>Print registration card</MenuBtn>
                 <MenuBtn icon={<Receipt />} onClick={() => print("receipt")}>Print payment receipt</MenuBtn>
+                {b.group && <MenuBtn icon={<ReceiptText />} onClick={() => void bridge().openPrint(`/print/group/${b.id}`)}>Print group bill</MenuBtn>}
                 <div className="my-1 border-t border-slate-100" />
+                {b.bill && can("editPrices") && <MenuBtn icon={<Pencil />} onClick={() => setDialog("correct")}>Correct the bill</MenuBtn>}
+                {active && <MenuBtn icon={<Plus />} onClick={() => navigate(`/bookings/new?join=${b.id}`)}>Add another room (group)</MenuBtn>}
                 {active && <MenuBtn icon={<CalendarClock />} onClick={() => setDialog("edit")}>{b.status === "checked_in" ? "Extend stay / move room" : "Change dates or room"}</MenuBtn>}
                 {active && can("editPrices") && <MenuBtn icon={<Pencil />} onClick={() => setDialog("price")}>Change price</MenuBtn>}
                 {b.folio.netPaid > 0 && <MenuBtn icon={<RotateCcw />} onClick={() => setDialog("refund")}>Give a refund</MenuBtn>}
@@ -205,13 +213,25 @@ export function BookingDetail() {
             title={b.bill ? `GST invoice ${b.bill.invoiceNumber}` : "Bill"}
             subtitle={b.bill ? `Made on ${formatDate(b.bill.invoiceDate)} at check-out` : "Updates as the stay goes on"}
             actions={
-              active && (
+              b.bill ? (
+                can("editPrices") && (
+                  <Button size="sm" variant="ghost" icon={<Pencil className="size-3.5" />} onClick={() => setDialog("correct")}>
+                    Correct the bill
+                  </Button>
+                )
+              ) : active && (
                 <>
                   {can("editPrices") && (
                     <Button size="sm" variant="ghost" icon={<Pencil className="size-3.5" />} onClick={() => setDialog("price")}>
                       Change price
                     </Button>
                   )}
+                  <Button size="sm" icon={<UtensilsCrossed className="size-3.5" />} onClick={() => setDialog("food")}>
+                    Order food
+                  </Button>
+                  <Button size="sm" icon={<Shirt className="size-3.5" />} onClick={() => setDialog("laundry")}>
+                    Laundry
+                  </Button>
                   <Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => setDialog("charge")}>
                     Add extra
                   </Button>
@@ -245,6 +265,15 @@ export function BookingDetail() {
                   <div key={c.id} className="group flex items-baseline justify-between gap-2 py-1 text-[13px]">
                     <span className="text-slate-600">
                       {c.description} {c.quantity !== 1 && `× ${c.quantity}`} <span className="text-[11px] text-slate-400">{formatShortDate(c.date)}</span>
+                      {c.category === "laundry" && (
+                        <button
+                          className={cx("ml-1.5 rounded px-1 text-[11px] font-medium", c.returnedAt ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800")}
+                          title={c.returnedAt ? "Click if the clothes are not returned yet" : "Click when the clothes are given back"}
+                          onClick={() => void api<FullBooking>("laundry.returned", { id: c.id, returned: !c.returnedAt }).then(done).catch((e) => toast(errorText(e), "error"))}
+                        >
+                          {c.returnedAt ? "Returned" : "Not returned yet"}
+                        </button>
+                      )}
                     </span>
                     <span className="flex items-center gap-1">
                       {!b.bill && (
@@ -266,12 +295,28 @@ export function BookingDetail() {
                 <Row label="Total bill" strong className="mt-1 border-t border-slate-200 pt-2 text-[16px]">
                   {money2(f.grandTotal, cur)}
                 </Row>
+                {b.notesIssued.length > 0 && (
+                  <>
+                    <Row label="Corrections">
+                      {f.adjustment < 0 ? "− " : "+ "}
+                      {money2(Math.abs(f.adjustment), cur)}
+                    </Row>
+                    <Row label="Bill after corrections" strong>
+                      {money2(f.netTotal, cur)}
+                    </Row>
+                  </>
+                )}
                 <Row label="Paid">{money2(f.paid, cur)}</Row>
                 {f.refunded > 0 && <Row label="Refunded">− {money2(f.refunded, cur)}</Row>}
                 <div className={cx("mt-2 flex items-center justify-between rounded-md px-3 py-2 text-[15px] font-semibold", f.balance >= 1 ? "bg-red-50 text-red-700" : f.balance <= -1 ? "bg-amber-50 text-amber-800" : "bg-emerald-50 text-emerald-700")}>
                   <span>{f.balance >= 1 ? "Balance to pay" : f.balance <= -1 ? "Refund due" : "Fully paid"}</span>
                   <span className="tabular">{money2(Math.abs(f.balance), cur)}</span>
                 </div>
+                {f.balance <= -1 && b.bill && (
+                  <Button className="mt-3 w-full" icon={<RotateCcw className="size-4" />} onClick={() => setDialog("refund")}>
+                    Give the refund
+                  </Button>
+                )}
                 {f.balance >= 1 && b.status !== "cancelled" && (
                   <Button variant="success" className="mt-3 w-full" icon={<IndianRupee className="size-4" />} onClick={() => setDialog("pay")}>
                     Take payment
@@ -279,7 +324,10 @@ export function BookingDetail() {
                 )}
               </div>
             </div>
+            <BillNotes booking={b} />
           </Panel>
+
+          <GroupPanel booking={b} onPay={() => setDialog("grouppay")} />
 
           <Panel title="Payments" padded={false} actions={b.payments.length > 0 && <Button size="sm" variant="ghost" icon={<Printer className="size-3.5" />} onClick={() => print("receipt")}>Receipt</Button>}>
             {b.payments.length === 0 ? (
@@ -463,6 +511,10 @@ export function BookingDetail() {
       </div>
 
       {settings?.pathik && <PathikDialog open={dialog === "pathik"} onClose={close} bookingId={b.id} onChanged={() => void api<FullBooking>("bookings.get", { id: b.id }).then(done)} />}
+      <OrderFoodDialog open={dialog === "food"} onClose={close} booking={b} onDone={done} />
+      <LaundryDialog open={dialog === "laundry"} onClose={close} booking={b} onDone={done} />
+      <CorrectBillDialog open={dialog === "correct"} onClose={close} booking={b} onDone={done} />
+      <GroupPaymentDialog open={dialog === "grouppay"} onClose={close} booking={b} onDone={done} />
       <PaymentDialog open={dialog === "pay"} onClose={close} booking={b} onDone={done} />
       <PaymentDialog open={dialog === "refund"} onClose={close} booking={b} refund onDone={done} />
       <ChargeDialog open={dialog === "charge"} onClose={close} booking={b} onDone={done} />
